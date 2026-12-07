@@ -1560,10 +1560,9 @@ def audit_nba_team_coverage(
 ):
     schedule_teams = set(event_schedule["team_a"]) | set(event_schedule["team_b"])
     projection_teams = set(team_proj)
-
+    schedule_teams.discard("TBD")
     missing = sorted(schedule_teams - projection_teams)
     extra = sorted(projection_teams - schedule_teams)
-
     print()
     print(schedule_teams)
     print(projection_teams)
