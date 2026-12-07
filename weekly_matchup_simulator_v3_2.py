@@ -1572,7 +1572,7 @@ def audit_nba_team_coverage(
     print("=" * 100)
     print("Teams in weekly NBA schedule:", len(schedule_teams))
     print("Teams in full-NBA projection map:", len(projection_teams))
-
+    print(type(schedule_teams))
     if missing:
         raise RuntimeError(
             "NBA teams in schedule with no full-NBA projection players: "
