@@ -1372,7 +1372,10 @@ def download_event_schedule():
             "Duplicate NBA game IDs returned by ESPN:\n"
             + dupes.to_string(index=False)
         )
-
+    schedule = schedule[
+            (schedule["team_a"] != "TBD") &
+            (schedule["team_b"] != "TBD")
+            ].copy()
     return schedule.reset_index(drop=True)
 
 def audit_event_schedule(schedule: pd.DataFrame, rostered: pd.DataFrame):
