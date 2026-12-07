@@ -1565,6 +1565,8 @@ def audit_nba_team_coverage(
     extra = sorted(projection_teams - schedule_teams)
 
     print()
+    print(schedule_teams)
+    print(projection_teams)
     print("=" * 100)
     print("NBA TEAM PROJECTION COVERAGE")
     print("=" * 100)
