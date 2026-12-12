@@ -1,0 +1,19 @@
+{
+ "weekly": {
+  "active": true,
+  "bias": -0.0287,
+  "spread": 1.2528,
+  "team_weeks": 60,
+  "raw_level_ratio": 0.9541,
+  "raw_spread": 1.4045,
+  "weight": 0.625,
+  "reason": ""
+ },
+ "season": {
+  "active": true,
+  "spread": 1.4,
+  "team_weeks": 108,
+  "reason": ""
+ },
+ "updated_utc": "2026-12-12T11:12:47.853302+00:00"
+}
