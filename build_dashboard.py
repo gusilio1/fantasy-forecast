@@ -202,6 +202,7 @@ def history_payload(fm: pd.DataFrame) -> dict:
                 mgr[t] = key
         for t, m in mgr.items():
             team_now[alias(m)] = tname.get(t, "")
+        mgr_by_tid = {t: alias(m) for t, m in mgr.items()}
         cur = int(fm["matchup_period"].iloc[0])
         done = int(fm["first_sim_day_index"].iloc[0]) >= 7
         td["tid"] = td["fantasy_team_id"].map(lambda v: _str(int(float(v))))
@@ -223,6 +224,20 @@ def history_payload(fm: pd.DataFrame) -> dict:
                              "playoffs": bool(reg_weeks and mp > reg_weeks), "long": False})
     if not rows:
         return out
+    # Monday forecast vs the real weekly total (this season, from the self-test's snapshots).
+    vs_forecast = []
+    try:
+        snaps = _read(os.path.join(BASE, "history", "team_snapshots.csv"))
+        if len(snaps) and len(td) and len(fm):
+            snaps = snaps[pd.to_numeric(snaps["snap_day"], errors="coerce") == 0]
+            for r in snaps.to_dict("records"):
+                mp, t = int(r["matchup_period"]), _str(int(float(r["team_id"])))
+                if not (mp < cur or (mp == cur and done)) or (mp, t) not in wk.index:
+                    continue
+                vs_forecast.append({"manager": mgr_by_tid.get(t, t), "week": mp,
+                                    "forecast": float(r["final_mean"]), "actual": float(wk.loc[(mp, t), "points"])})
+    except Exception as exc:          # the History tab must never fail because of this
+        print("Forecast comparison skipped:", exc)
     w = pd.DataFrame(rows)
     w["result"] = np.where(w["points"] > w["opp"], "W", np.where(w["points"] < w["opp"], "L", "T"))
     w["ppp"] = w["points"] / w["starts"].where(w["starts"] > 0)
@@ -294,6 +309,7 @@ def history_payload(fm: pd.DataFrame) -> dict:
     for (m, o), g in w.groupby(["manager", "opponent"]):
         h2h.setdefault(m, {})[o] = [int((g["result"] == "W").sum()), int((g["result"] == "L").sum()),
                                     int((g["result"] == "T").sum())]
+    out["luck"] = luck_from_weeks(reg, team_now, vs_forecast)
     out["league"] = {
         "allTime": team_rows(reg), "records": records, "topWeeks": top_weeks,
         "seasons": dict(sorted(seasons.items(), reverse=True)), "h2h": h2h,
@@ -301,6 +317,135 @@ def history_payload(fm: pd.DataFrame) -> dict:
         "current": sorted(team_now.keys()),
     }
     return out
+
+
+def luck_from_weeks(reg: pd.DataFrame, team_now: dict, vs_forecast: list) -> dict:
+    """
+    Matchup luck, regular season only, from every week's scores (spreadsheets + this season).
+        all-play     each week, the share of the other teams you outscored (ties count half);
+                     summed over weeks it is your expected wins
+        luck         actual wins minus expected wins
+        opp vs avg   how much more (or less) than that week's league average your opponent scored
+        unlucky loss a loss with one of the week's top 4 scores; lucky win, a win with a bottom-4 score
+    """
+    if reg.empty:
+        return {}
+    g = reg.copy()
+    g["n"] = g.groupby(["season", "week"])["points"].transform("size")
+    g["beat"] = g.groupby(["season", "week"])["points"].rank(method="average") - 1     # teams outscored (ties half)
+    g["exp"] = g["beat"] / (g["n"] - 1).clip(lower=1)
+    g["rank_desc"] = g.groupby(["season", "week"])["points"].rank(method="min", ascending=False)
+    g["rank_asc"] = g.groupby(["season", "week"])["points"].rank(method="min", ascending=True)
+    g["week_avg"] = g.groupby(["season", "week"])["points"].transform("mean")
+    g["win"] = np.where(g["result"] == "W", 1.0, np.where(g["result"] == "T", 0.5, 0.0))
+    g["unlucky"] = (g["result"] == "L") & (g["rank_desc"] <= 4)
+    g["lucky"] = (g["result"] == "W") & (g["rank_asc"] <= 4)
+
+    def table(frame):
+        res = []
+        for m, x in frame.groupby("manager"):
+            n = len(x)
+            res.append({"manager": m, "team": team_now.get(m, ""), "weeks": n,
+                        "w": int((x["result"] == "W").sum()), "l": int((x["result"] == "L").sum()),
+                        "t": int((x["result"] == "T").sum()),
+                        "expW": _num(x["exp"].sum(), 1), "luck": _num(x["win"].sum() - x["exp"].sum(), 1),
+                        "allPlay": _num(x["exp"].mean(), 3),
+                        "oppVsAvg": _num((x["opp"] - x["week_avg"]).mean(), 1),
+                        "unlucky": int(x["unlucky"].sum()), "lucky": int(x["lucky"].sum())})
+        return sorted(res, key=lambda r: -(r["luck"] or 0))
+
+    seasons = {"All seasons": table(g)}
+    for sn in sorted(g["season"].unique(), reverse=True):
+        seasons[sn] = table(g[g["season"] == sn])
+
+    def weeks(frame):
+        return [{"manager": r["manager"], "opponent": r["opponent"], "season": r["season"], "week": int(r["week"]),
+                 "points": _num(r["points"], 0), "opp": _num(r["opp"], 0), "rank": int(r["rank_desc"]), "n": int(r["n"])}
+                for r in frame.to_dict("records")]
+    # Ranked by where the score finished that week (not raw points, which long weeks inflate),
+    # then by how far it was from the week's average.
+    g["vs_avg"] = g["points"] - g["week_avg"]
+    worst = weeks(g[g["result"] == "L"].sort_values(["rank_desc", "vs_avg"], ascending=[True, False]).head(8))
+    best = weeks(g[g["result"] == "W"].sort_values(["rank_asc", "vs_avg"], ascending=[True, True]).head(8))
+
+    fc = []
+    if vs_forecast:
+        f = pd.DataFrame(vs_forecast)
+        f["diff"] = f["actual"] - f["forecast"]
+        for m, x in f.groupby("manager"):
+            fc.append({"manager": m, "team": team_now.get(m, ""), "weeks": int(len(x)),
+                       "avg": _num(x["diff"].mean(), 0), "best": _num(x["diff"].max(), 0), "worst": _num(x["diff"].min(), 0)})
+        fc.sort(key=lambda r: -(r["avg"] or 0))
+    return {"seasons": seasons, "seasonList": list(seasons), "unluckyLosses": worst, "luckyWins": best,
+            "vsForecast": fc}
+
+
+def injury_payload(standings_src: pd.DataFrame) -> dict:
+    """
+    Points lost to injuries this season, from every team's full roster each finished day
+    (league_daily_rosters.csv, written by fetch_espn_matchups.py).
+
+    A rostered player (bench and IR included) "missed" a game when his NBA team played that day
+    and he didn't. The game counts only if he was one of his fantasy team's 10 best players by
+    average that day (so he'd normally have been in the lineup), and it is valued at his average
+    fantasy points per game this season (last season's for a player who hasn't played yet).
+    That covers every absence (injury, illness, rest or suspension), not only listed injuries.
+    """
+    ros = _read(os.path.join(BASE, "league_daily_rosters.csv"))
+    box = _read(os.path.join(BASE, "player_game_history_2027_current.csv"))
+    if ros.empty or box.empty or standings_src.empty:
+        return {}
+    info = standings_src.drop_duplicates("fantasy_team_id")
+    name = {_str(int(float(t))): _str(n) for t, n in zip(info["fantasy_team_id"], info["fantasy_team"])}
+    mgr = ({_str(int(float(t))): _str(m) for t, m in zip(info["fantasy_team_id"], info["manager"])}
+           if "manager" in info.columns else {})
+    for t in list(name):          # same names as the History tab (one name per manager across seasons)
+        if t.isdigit() and int(t) in TEAM_HISTORY_IDS:
+            mgr[t] = NAME_ALIASES.get(TEAM_HISTORY_IDS[int(t)], TEAM_HISTORY_IDS[int(t)])
+    cur = int(standings_src["matchup_period"].iloc[0])
+
+    box["player_id"] = box["player_id"].map(lambda v: _str(int(float(v))) if pd.notna(v) else "")
+    team_played = set(zip(box["nba_team"].astype(str), box["date"].astype(str)))
+    avg = box.groupby("player_id")["fantasy_points"].mean().to_dict()
+    gp = box.groupby("player_id").size().to_dict()
+    # Last season's average (by name) for players with no games yet this season.
+    last = {}
+    try:
+        h = pd.read_csv(os.path.join(BASE, "nba_fantasy_history_2023_2026.csv.gz"),
+                        usecols=["season", "playoffs", "player", "fp_now"])
+        h = h[(h["season"] == "2025-26") & ~h["playoffs"].astype(str).str.lower().isin(["true", "1"])]
+        last = h.groupby(h["player"].str.lower())["fp_now"].mean().to_dict()
+    except Exception:
+        pass
+
+    ros["player_id"] = ros["player_id"].map(lambda v: _str(int(float(v))) if pd.notna(v) else "")
+    ros["tid"] = ros["fantasy_team_id"].map(lambda v: _str(int(float(v))))
+    ros["value"] = [avg.get(p) if gp.get(p, 0) >= 3 else last.get(str(n).lower(), avg.get(p))
+                    for p, n in zip(ros["player_id"], ros["player_name"])]
+    ros["value"] = pd.to_numeric(ros["value"], errors="coerce")
+    ros["played"] = ros["played"].astype(str).str.lower().isin(["true", "1"])
+    ros["rank"] = ros.groupby(["tid", "date"])["value"].rank(method="first", ascending=False)
+    ros["team_game"] = [(t, str(d)) in team_played for t, d in zip(ros["nba_team"].astype(str), ros["date"])]
+    miss = ros[ros["team_game"] & ~ros["played"] & (ros["rank"] <= 10) & ros["value"].notna()].copy()
+    miss["matchup_period"] = pd.to_numeric(miss["matchup_period"], errors="coerce")
+
+    teams = []
+    for tid, n in name.items():
+        x = miss[miss["tid"] == tid]
+        wk = x[x["matchup_period"] == cur]
+        by_p = (x.groupby("player_name").agg(lost=("value", "sum"), games=("value", "size"))
+                .sort_values("lost", ascending=False).head(4))
+        teams.append({"team": n, "manager": mgr.get(tid, ""), "season": _num(x["value"].sum(), 0),
+                      "week": _num(wk["value"].sum(), 0), "games": int(len(x)), "weekGames": int(len(wk)),
+                      "players": [{"name": _str(p), "lost": _num(r["lost"], 0), "games": int(r["games"])}
+                                  for p, r in by_p.iterrows()]})
+    teams.sort(key=lambda r: -(r["season"] or 0))
+    top = (miss.groupby(["player_name", "tid"]).agg(lost=("value", "sum"), games=("value", "size"), avg=("value", "mean"))
+           .sort_values("lost", ascending=False).head(12).reset_index())
+    players = [{"name": _str(r["player_name"]), "team": name.get(r["tid"], ""), "lost": _num(r["lost"], 0),
+                "games": int(r["games"]), "avg": _num(r["avg"], 1)} for _, r in top.iterrows()]
+    days = int(ros["date"].nunique())
+    return {"teams": teams, "players": players, "days": days, "week": cur}
 
 
 def season_payload(managers: dict) -> dict:
@@ -655,7 +800,7 @@ def load_payload() -> dict:
 
     return {
         "season": season, "check": check,
-        "history": history,
+        "history": history, "injuries": injury_payload(standings_src),
         "title": LEAGUE_TITLE, "meta": meta, "dayFull": DAY_FULL, "stats": stats, "managers": managers,
         "daily": daily_payload(teams, tdays, pdays, meta),
         "mv": matchup_view_payload(players, pdays, tdays, teams, meta),
@@ -924,7 +1069,7 @@ th.sort[aria-sort="ascending"]::after{content:" ↑"}
 .controls .seg{margin:0}
 .tag{display:inline-block;font-size:.72rem;font-weight:700;letter-spacing:.02em;padding:1px 6px;border-radius:4px;background:var(--chip);color:var(--muted);margin-left:6px;vertical-align:1px}
 .wl-w{color:var(--good);font-weight:700} .wl-l{color:var(--bad);font-weight:700}
-td.muted{color:var(--muted)}
+td.muted,span.muted{color:var(--muted)}
 
 /* Standings rail */
 aside .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden}
@@ -1030,6 +1175,7 @@ const PANELS = [
   {id:'rosters', label:'Rosters', render: renderRosters},
   {id:'stats', label:'PPP and records', render: renderStats},
   {id:'history', label:'History', render: renderHistory},
+  {id:'luck', label:'Luck and injuries', render: renderLuck},
   {id:'check', label:'Model check', render: renderCheck},
 ];
 let current = 'matchup';
@@ -1580,6 +1726,67 @@ function bindHistory(){
   panel.querySelectorAll('.seg button[data-mode]').forEach(b => b.addEventListener('click', () => { histMode = b.dataset.mode; redraw(); }));
 }
 
+
+/* ---------- Luck and injuries ---------- */
+let luckSeason = null;
+function renderLuck(){
+  const I = D.injuries || {}, Lk = (D.history || {}).luck || {};
+  const who = (m, t) => `${esc(m || t)}${t && m ? `<span class="sub">${esc(t)}</span>` : ''}`;
+  let html = `<h2>Points lost to injuries</h2>`;
+  if (!I.teams || !I.teams.length) {
+    html += `<p class="empty">Appears after the next update, once full daily rosters have been downloaded.</p>`;
+  } else {
+    const max = Math.max(...I.teams.map(t => t.season || 0), 1);
+    html += `<p class="lede">Every game a team's player missed while his NBA team played, counted only if he was one of that fantasy team's 10 best players that day (so he'd normally have started), and valued at his average this season. It includes every absence (injury, illness, rest), from ${fmt(I.days)} finished days.</p>
+    <div class="tablewrap"><table class="num"><thead><tr><th scope="col" class="l">Team</th><th scope="col">This week</th><th scope="col">Season</th><th scope="col" class="l opt"></th><th scope="col" class="opt">Games missed</th><th scope="col" class="l opt">Cost them most</th></tr></thead><tbody>${
+      I.teams.map(t => `<tr class="${t.team === mine ? 'mine' : ''}"><td class="l">${who(t.manager, t.team)}${t.players[0] ? `<span class="sub only-sm">Most: ${esc(t.players[0].name)} ${fmt(t.players[0].lost)}</span>` : ''}</td>
+        <td>${fmt(t.week)}<span class="sub">${t.weekGames} game${t.weekGames === 1 ? '' : 's'}</span></td><td class="big">${fmt(t.season)}<span class="sub only-sm">${fmt(t.games)} games</span></td>
+        <td class="l opt"><div class="bar"><i style="width:${(t.season || 0) / max * 100}%;background:var(--bad)"></i></div></td>
+        <td class="opt">${fmt(t.games)}</td>
+        <td class="l wrapcell opt">${t.players.slice(0, 3).map(p => `${esc(p.name)} <span class="muted">${fmt(p.lost)} (${p.games})</span>`).join('<br>') || '<span class="muted">None</span>'}</td></tr>`).join('')
+    }</tbody></table></div>
+    <h3 class="subhead">Costliest absences this season</h3>
+    <div class="tablewrap"><table class="num tight"><thead><tr><th scope="col" class="rank">#</th><th scope="col" class="l">Player</th><th scope="col">Points lost</th><th scope="col">Games</th><th scope="col" class="opt">Average</th></tr></thead><tbody>${
+      I.players.map((p, i) => `<tr><td class="rank">${i + 1}</td><td class="l">${esc(p.name)}<span class="sub">${esc(p.team)}</span></td><td class="big">${fmt(p.lost)}</td><td>${p.games}</td><td class="opt">${fmt(p.avg, 1)}</td></tr>`).join('')
+    }</tbody></table></div>`;
+  }
+
+  html += `<h2 class="subhead">Matchup luck</h2>`;
+  if (!Lk.seasons) return html + `<p class="empty">Appears after the next update.</p>`;
+  const list = Lk.seasonList || [];
+  if (!luckSeason || !Lk.seasons[luckSeason]) luckSeason = list[1] || list[0];   // newest season first
+  const rows = Lk.seasons[luckSeason] || [];
+  html += `<p class="lede">Regular season only. <b>Expected wins</b> is how many you'd have won if each week you'd played every other team: a week where you outscored 8 of the 11 is worth 0.73 wins. <b>Luck</b> is actual wins minus expected wins. <b>Opponents vs average</b> is how much more than that week's league average your opponents scored. An <b>unlucky loss</b> is a loss with one of the week's top 4 scores; a <b>lucky win</b> is a win with a bottom-4 score.</p>
+    <div class="controls"><label class="sr-only" for="luck-season">Season</label><select id="luck-season">${list.map(x => `<option${x === luckSeason ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
+    <div class="tablewrap"><table class="num"><thead><tr><th scope="col" class="l">Manager</th><th scope="col">Record</th><th scope="col" class="opt">Expected wins</th><th scope="col">Luck</th><th scope="col" class="opt">Opponents vs average</th><th scope="col" class="opt">Unlucky losses</th><th scope="col" class="opt">Lucky wins</th></tr></thead><tbody>${
+      rows.map(r => `<tr class="${r.team && r.team === mine ? 'mine' : ''}"><td class="l">${who(r.manager, r.team)}</td><td>${r.w}-${r.l}${r.t ? '-' + r.t : ''}</td>
+        <td class="opt">${fmt(r.expW, 1)}<span class="sub">${pct(r.allPlay)} all-play</span></td>
+        <td class="big ${r.luck > 0.25 ? 'wl-w' : r.luck < -0.25 ? 'wl-l' : ''}">${signed(r.luck, 1)}<span class="sub only-sm">${fmt(r.expW, 1)} expected</span></td>
+        <td class="opt ${r.oppVsAvg > 0 ? 'wl-l' : 'wl-w'}">${signed(r.oppVsAvg, 0)}<span class="sub">a week</span></td>
+        <td class="opt">${r.unlucky}</td><td class="opt">${r.lucky}</td></tr>`).join('')
+    }</tbody></table></div>`;
+
+  if ((Lk.vsForecast || []).length) {
+    html += `<h3 class="subhead">Against the Monday forecast</h3>
+      <p class="lede">How each team's real weekly total compared with this site's forecast at the start of the week, this season.</p>
+      <div class="tablewrap"><table class="num tight"><thead><tr><th scope="col" class="l">Manager</th><th scope="col">Weeks</th><th scope="col">Average</th><th scope="col" class="opt">Best</th><th scope="col" class="opt">Worst</th></tr></thead><tbody>${
+        Lk.vsForecast.map(r => `<tr class="${r.team && r.team === mine ? 'mine' : ''}"><td class="l">${who(r.manager, r.team)}</td><td>${r.weeks}</td>
+          <td class="big ${r.avg > 0 ? 'wl-w' : 'wl-l'}">${signed(r.avg, 0)}</td><td class="opt">${signed(r.best, 0)}</td><td class="opt">${signed(r.worst, 0)}</td></tr>`).join('')
+      }</tbody></table></div>`;
+  }
+  const wkl = (arr, title, lede) => `<h3 class="subhead">${title}</h3><p class="lede">${lede}</p>
+    <div class="tablewrap"><table class="num tight"><thead><tr><th scope="col" class="l">Manager</th><th scope="col">Score</th><th scope="col" class="l">Result</th><th scope="col" class="l opt">When</th></tr></thead><tbody>${
+      arr.map(r => `<tr><td class="l">${esc(r.manager)}</td><td class="big">${fmt(r.points)}<span class="sub">#${r.rank} of ${r.n}</span></td>
+        <td class="l">${fmt(r.points)}–${fmt(r.opp)} vs ${esc(r.opponent)}<span class="sub only-sm">${esc(r.season)}, week ${r.week}</span></td><td class="l opt">${esc(r.season)}, week ${r.week}</td></tr>`).join('')
+    }</tbody></table></div>`;
+  html += wkl(Lk.unluckyLosses || [], 'Unluckiest losses', 'Losses with the best scores of their week (rank among all 12 teams that week), since 2024-25.');
+  html += wkl(Lk.luckyWins || [], 'Luckiest wins', 'Wins with the worst scores of their week, since 2024-25.');
+  return html;
+}
+function bindLuck(){
+  const el = document.getElementById('luck-season');
+  if (el) el.addEventListener('change', e => { luckSeason = e.target.value; document.getElementById('panel-luck').innerHTML = renderLuck(); bindLuck(); });
+}
 /* ---------- Model check ---------- */
 function renderCheck(){
   const C = D.check || {}, sv = C.saved || {}, cal = (C.calibration || {}).weekly || {};
@@ -1750,6 +1957,7 @@ function renderAll(){
   }));
   bindStats();
   bindHistory();
+  bindLuck();
   bindDaily();
   bindMatchupView();
   document.querySelectorAll('#panel-matchups [data-dmatch]').forEach(b => b.addEventListener('click', () => {

@@ -71,6 +71,13 @@ LEAGUE_URL = (
 )
 
 
+DAILY_ROSTERS_FILE = os.path.join(BASE_DIR, "league_daily_rosters.csv")
+# ESPN's NBA team ids (same table as fantasy_sim.py).
+NBA_TEAMS = {1: "ATL", 2: "BOS", 3: "NOP", 4: "CHI", 5: "CLE", 6: "DAL", 7: "DEN", 8: "DET", 9: "GSW", 10: "HOU",
+             11: "IND", 12: "LAC", 13: "LAL", 14: "MIA", 15: "MIL", 16: "MIN", 17: "BKN", 18: "NYK", 19: "ORL",
+             20: "PHI", 21: "PHX", 22: "POR", 23: "SAC", 24: "SAS", 25: "OKC", 26: "UTA", 27: "WAS", 28: "TOR",
+             29: "MEM", 30: "CHA"}
+
 # Lineup slots that do NOT score: 12 = bench, 13 = IR.
 NON_SCORING_SLOTS = {12, 13}
 # ESPN basketball stat ids: 40 = minutes, 42 = games played.
@@ -134,6 +141,35 @@ def download_roster_day(scoring_period: int) -> dict:
         raise RuntimeError(f"roster request for day {scoring_period} failed: "
                            f"HTTP {r.status_code if r is not None else 'no reply'}")
     return data
+
+
+def parse_roster_rows(data: dict, scoring_period: int) -> list[dict]:
+    """
+    Every player on every roster that day, bench and IR included, for the injury losses on
+    the Luck tab: slot, NBA team, whether he played and his points.
+    """
+    rows = []
+    for team in data.get("teams") or []:
+        for entry in (team.get("roster") or {}).get("entries") or []:
+            player = (entry.get("playerPoolEntry") or {}).get("player") or {}
+            played, applied = False, 0.0
+            for st in player.get("stats") or []:
+                if st.get("scoringPeriodId") != scoring_period or st.get("statSourceId") != 0:
+                    continue
+                stats = st.get("stats") or {}
+                mins = float(stats.get(STAT_MINUTES, 0) or 0)
+                gp = float(stats.get(STAT_GP, 0) or 0)
+                applied = float(st.get("appliedTotal") or 0.0)
+                played = mins > 0 or gp > 0 or (STAT_MINUTES not in stats and STAT_GP not in stats and applied != 0)
+                break
+            rows.append({
+                "scoring_period": scoring_period, "fantasy_team_id": team.get("id"),
+                "player_id": player.get("id", entry.get("playerId")), "player_name": player.get("fullName", ""),
+                "lineup_slot_id": entry.get("lineupSlotId"),
+                "nba_team": NBA_TEAMS.get(player.get("proTeamId"), ""),
+                "played": bool(played), "points": applied if played else 0.0,
+            })
+    return rows
 
 
 def parse_day_rows(data: dict, scoring_period: int) -> list[dict]:
@@ -213,21 +249,29 @@ def load_season_history(data: dict, current_sp: int, roster_source, current_date
     os.makedirs(CACHE_DIR, exist_ok=True)
     day_mp = season_day_map(data)
     finished = sorted(sp for sp in day_mp if sp < current_sp)
-    frames, fetched, failed = [], 0, []
+    frames, roster_frames, fetched, failed = [], [], 0, []
     for sp in finished:
         path = os.path.join(CACHE_DIR, f"day_{sp}.csv")
+        rpath = os.path.join(CACHE_DIR, f"roster_{sp}.csv")    # full rosters (bench + IR) that day
         stale = sp >= current_sp - REFRESH_RECENT_DAYS
-        if os.path.exists(path) and not stale:
+        if os.path.exists(path) and os.path.exists(rpath) and not stale:
             frames.append(pd.read_csv(path, dtype={"player_id": str}))
+            roster_frames.append(pd.read_csv(rpath, dtype={"player_id": str}))
             continue
         try:
-            day = pd.DataFrame(parse_day_rows(roster_source(sp), sp))
+            js = roster_source(sp)
+            day = pd.DataFrame(parse_day_rows(js, sp))
             day.to_csv(path, index=False)
             frames.append(day)
+            ros = pd.DataFrame(parse_roster_rows(js, sp))
+            ros.to_csv(rpath, index=False)
+            roster_frames.append(ros)
             fetched += 1
         except Exception as exc:
             if os.path.exists(path):
                 frames.append(pd.read_csv(path, dtype={"player_id": str}))
+            if os.path.exists(rpath):
+                roster_frames.append(pd.read_csv(rpath, dtype={"player_id": str}))
             failed.append(f"{sp} ({exc})")
     print(f"\nSeason lineups: {len(finished)} finished days, {fetched} downloaded this run, "
           f"{len(finished) - fetched - len(failed)} from cache" + (f", FAILED: {', '.join(failed)}" if failed else ""))
@@ -264,6 +308,16 @@ def load_season_history(data: dict, current_sp: int, roster_source, current_date
     if len(starts):
         dates = {sp: str(today_et - timedelta(days=int(anchor_sp - sp))) for sp in starts["scoring_period"].unique()}
         starts["date"] = starts["scoring_period"].map(dates)
+    # Full daily rosters (Luck tab: points lost to injuries).
+    try:
+        ros = pd.concat(roster_frames, ignore_index=True) if roster_frames else pd.DataFrame()
+        if len(ros):
+            ros["matchup_period"] = ros["scoring_period"].map(day_mp)
+            ros["date"] = ros["scoring_period"].map(lambda sp: str(today_et - timedelta(days=int(anchor_sp - sp))))
+        ros.to_csv(DAILY_ROSTERS_FILE, index=False)
+        print(f"Daily rosters: {ros['scoring_period'].nunique() if len(ros) else 0} days saved")
+    except Exception as exc:                      # never let this stop the forecast
+        print("WARNING: daily rosters not saved:", exc)
     return starts, team_days
 
 
