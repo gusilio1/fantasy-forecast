@@ -238,7 +238,10 @@ def evaluate(fm: pd.DataFrame) -> dict:
         # With vs without expected pickups (both uncorrected), on the same snapshots.
         for c in ("raw_win_prob", "nop_rest_mean", "nop_win_prob"):
             e[c] = pd.to_numeric(e.get(c), errors="coerce")
-        pc = e[e["nop_rest_mean"].notna() & e["raw_rest_mean"].notna()].copy()
+        # Only snapshots where the two runs differed: since forecasts switched to current
+        # rosters (PICKUPS_IN_FORECAST = False) both columns hold the same run.
+        pc = e[e["nop_rest_mean"].notna() & e["raw_rest_mean"].notna()
+               & ((e["raw_rest_mean"] - e["nop_rest_mean"]).abs() > 0.05)].copy()
         if len(pc):
             pc["err_with"] = (pc["completed_points"] + pc["raw_rest_mean"] - pc["actual"]).abs()
             pc["err_without"] = (pc["completed_points"] + pc["nop_rest_mean"] - pc["actual"]).abs()
@@ -276,6 +279,13 @@ def evaluate(fm: pd.DataFrame) -> dict:
         report["team_weeks"] = sorted(recent, key=lambda r: (-r["matchup_period"], r["team"]))[:48]
 
         # ---- learning (from raw, uncorrected simulations) -----------------------------
+        # Learn from forecasts made the same way as today's. With PICKUPS_IN_FORECAST = False
+        # that is the no-pickup run (nop_rest_mean), which older snapshots also recorded.
+        meta = read_json(os.path.join(BASE, "weekly_matchup_v1_8_run_meta.json"), {})
+        if not meta.get("pickups_in_forecast", True):
+            e["nop_rest_mean"] = pd.to_numeric(e.get("nop_rest_mean"), errors="coerce")
+            e = e[e["nop_rest_mean"].notna()].copy()
+            e["raw_rest_mean"] = e["nop_rest_mean"]
         L = e[(e["snap_day"] < LEARN_FROM_DAYS) & (e["raw_rest_mean"] > 0) & (e["raw_rest_sd"] > 0)]
         n = int(L[["matchup_period", "team_id"]].drop_duplicates().shape[0])
         if n:

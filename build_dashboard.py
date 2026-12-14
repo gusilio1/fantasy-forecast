@@ -41,22 +41,26 @@ MIN_STARTS_PPP_WEEK = 15     # a week needs this many starts to count for PPP re
 # League history (History tab). Spreadsheet name -> the first name ESPN shows now, where
 # they differ, so a manager's seasons join up. Names not listed are matched as they are.
 NAME_ALIASES = {"Hammer": "Hamish"}
-# This season's ESPN team name -> the name that manager has in the spreadsheets, for any
-# manager whose ESPN first name differs from it. Example: {"Gustavo Giants": "Gus"}.
-TEAM_HISTORY_NAMES = {
-    "Gustavo Giants": "Gus",
-    "PBNOJ": "Trent",
-    "Daniel's Dangerous Team": "Burzomi",
-    "YOUNG ANTS": "Hamish",
-    "trembanyama": "Jay",
-    "spida man": "Levi",
-    "The new look Framptons": "Kaden",
-    "Bez Mbengers and Mash": "Tom",
-    "Souv's malakas": "Taeven",
-    "Da Champ": "Will",
-    "The Big KAT-astrophy": "Jackson",
-    "Scoot N Shoot": "Ryder",
+# This season's ESPN team number -> the name that manager has in the spreadsheets. Team
+# numbers never change, so this keeps working when someone renames their team. (A team's
+# number is the "teamId=" in its ESPN URL.)
+TEAM_HISTORY_IDS = {
+    1: "Gus",        # Gustavo Giants
+    11: "Trent",     # PBNOJ
+    14: "Burzomi",   # Daniel (Daniel's Dangerous Team / Flagg favorites)
+    5: "Hamish",     # YOUNG ANTS / EDGING YOUNG ANTS
+    12: "Jay",       # trembanyama
+    13: "Levi",      # spida man
+    7: "Kaden",      # The new look Framptons / Shai Hulud
+    9: "Tom",        # Bez Mbengers and Mash / Pope Perkins
+    4: "Taeven",     # Souv's malakas
+    8: "Will",       # Da Champ
+    3: "Jackson",    # The Big KAT-astrophy
+    6: "Ryder",      # Scoot N Shoot
 }
+# Mid-season takeovers: (season, first week, last week, name in the spreadsheet, who it was).
+# Jay took over Smit's team in 2025-26 at 5-4, so weeks 1-9 were Smit's.
+MANAGER_CHANGES = [("2025-26", 1, 9, "Jay", "Smit")]
 CURRENT_SEASON_LABEL = "2026-27"
 LEAGUE_HISTORY_FILE = "league_history_2024_2026.csv"   # 2023-24 left out: 10-team league
 NBA_RECORDS_FILE = "nba_records.json"
@@ -169,10 +173,17 @@ def history_payload(fm: pd.DataFrame) -> dict:
 
     hist = _read(os.path.join(BASE, LEAGUE_HISTORY_FILE))
     alias = lambda n: NAME_ALIASES.get(_str(n), _str(n))
+    def who(season, week, n):
+        n = alias(n)
+        for s_, w1, w2, was, real in MANAGER_CHANGES:
+            if season == s_ and w1 <= week <= w2 and n == was:
+                return real
+        return n
     rows = []
     for r in hist.to_dict("records"):
-        rows.append({"season": r["season"], "week": int(r["week"]), "manager": alias(r["manager"]),
-                     "opponent": alias(r["opponent"]), "points": float(r["points"]), "opp": float(r["opp_points"]),
+        rows.append({"season": r["season"], "week": int(r["week"]),
+                     "manager": who(r["season"], int(r["week"]), r["manager"]),
+                     "opponent": who(r["season"], int(r["week"]), r["opponent"]), "points": float(r["points"]), "opp": float(r["opp_points"]),
                      "starts": float(r["starts"]) if pd.notna(r["starts"]) else None,
                      "playoffs": str(r["playoffs"]).lower() == "true", "long": str(r["long_week"]).lower() == "true"})
 
@@ -186,7 +197,7 @@ def history_payload(fm: pd.DataFrame) -> dict:
                for t, m, n in zip(info["fantasy_team_id"], info.get("manager", info["fantasy_team"]), info["fantasy_team"])}
         tname = {_str(int(float(t))): _str(n) for t, n in zip(info["fantasy_team_id"], info["fantasy_team"])}
         for t in list(mgr):
-            key = {k.strip().lower(): v for k, v in TEAM_HISTORY_NAMES.items()}.get(tname.get(t, "").strip().lower())
+            key = TEAM_HISTORY_IDS.get(int(t)) if t.isdigit() else None
             if key:
                 mgr[t] = key
         for t, m in mgr.items():
@@ -393,9 +404,19 @@ def daily_payload(teams: pd.DataFrame, tdays: pd.DataFrame, pdays: pd.DataFrame,
         missing = [i for i, (p, k) in enumerate(zip(pts, kind)) if k == "final" and p is None]
         for i in missing:
             pts[i] = (to_date - known) / len(missing)
+        mean, p10, p90 = float(r["mean"]), float(r["p10"]), float(r["p90"])
+        # The path must land on the projected final. Finished days are scaled to ESPN's total
+        # so far, and the remaining days to the rest of the projected final, which includes
+        # the self-test's learned level correction (the daily file is before that correction).
+        fin_sum = sum(p for p, k in zip(pts, kind) if k == "final")
+        if fin_sum > 0 and abs(fin_sum - to_date) > 0.5:
+            pts = [p * to_date / fin_sum if k == "final" else p for p, k in zip(pts, kind)]
+        raw_rest = sum(p for p, k in zip(pts, kind) if k == "proj")
+        want_rest = mean - to_date
+        if raw_rest > 0 and want_rest > 0:
+            pts = [p * want_rest / raw_rest if k == "proj" else p for p, k in zip(pts, kind)]
         cum, lo, hi, run = [], [], [], 0.0
         rest_total = sum(p for p, k in zip(pts, kind) if k == "proj")
-        mean, p10, p90 = float(r["mean"]), float(r["p10"]), float(r["p90"])
         run_rest = 0.0
         for p, k in zip(pts, kind):
             run += p
@@ -408,6 +429,94 @@ def daily_payload(teams: pd.DataFrame, tdays: pd.DataFrame, pdays: pd.DataFrame,
         out[name] = {"pts": [round(p, 1) for p in pts], "cum": cum, "lo": lo, "hi": hi, "players": players}
     return {"days": days, "dates": [week_dates[d] for d in days],
             "final": [d in finished for d in days], "teams": out}
+
+
+ESPN_SLOT = {0: "PG", 1: "SG", 2: "SF", 3: "PF", 4: "C", 5: "G", 6: "F", 11: "UTIL", 12: "BE", 13: "IR"}
+
+
+def matchup_view_payload(players: pd.DataFrame, pdays: pd.DataFrame, tdays: pd.DataFrame,
+                         teams: pd.DataFrame, meta: dict) -> dict:
+    """
+    The Matchup screen: every team's players, day by day.
+        finished days   ESPN's lineup that day (slot) and the points each player scored
+        remaining days  from the simulation: the FP each player is expected to score in his
+                        team's active lineup (scaled like the chart, so a team's players add up
+                        to its projected final), how often he is in the lineup, his FP if he
+                        plays, his chance to play and his opponent
+    """
+    week_dates = meta.get("week_dates") or {}
+    if not week_dates or teams.empty:
+        return {}
+    days = list(week_dates)
+    finished = set(meta.get("finished_days") or [])
+    tname = {_str(int(float(t))): _str(n) for t, n in zip(teams["fantasy_team_id"], teams["fantasy_team"])}
+
+    # Scale per team: the simulation's raw rest-of-week -> the projected final (learned corrections).
+    scale = {}
+    if len(tdays):
+        raw = tdays.groupby(tdays["fantasy_team"].astype(str).str.strip())["expected_fp"].sum()
+        for _, r in teams.iterrows():
+            n = _str(r["fantasy_team"])
+            want = float(r["mean"]) - float(r.get("actual_to_date") or 0.0)
+            scale[n] = want / raw[n] if n in raw.index and raw[n] > 0 and want > 0 else 1.0
+
+    out = {n: {} for n in tname.values()}
+
+    def entry(team, pid, name="", nba="", pos="", status="", slot=""):
+        e = out.setdefault(team, {}).setdefault(pid, {"id": pid, "name": name, "nba": nba, "pos": pos,
+                                                       "status": status, "slot": slot, "d": [None] * len(days)})
+        for k, v in (("name", name), ("nba", nba), ("pos", pos), ("status", status), ("slot", slot)):
+            if v and not e[k]:
+                e[k] = v
+        return e
+
+    # Current rosters.
+    for _, r in players.iterrows():
+        team = _str(r["fantasy_team"])
+        entry(team, _str(r["player_id"]), _str(r["player_name"]), _str(r["nba_team"]), "",
+              _str(r["injury_status"]), _str(r["lineup_slot"]))
+
+    # Remaining days: simulation.
+    if len(pdays):
+        ros = pdays[pdays["fantasy_status"] == "ROSTERED"].copy()
+        ros["fantasy_team"] = ros["fantasy_team"].astype(str).str.strip()
+        has_start = "start_prob" in ros.columns
+        for _, r in ros.iterrows():
+            team, d = r["fantasy_team"], r["day"]
+            if d not in days or d in finished:
+                continue
+            e = entry(team, _str(r["player_id"]), _str(r["player_name"]), _str(r["nba_team"]),
+                      _str(r.get("eligible_positions")), _str(r.get("injury_status")))
+            if not e["pos"]:
+                e["pos"] = _str(r.get("eligible_positions"))
+            k = scale.get(team, 1.0)
+            active = float(r["expected_fp_active"]) if has_start else None
+            e["d"][days.index(d)] = {
+                "e": _num(active * k if active is not None else None, 1),     # counted for his team
+                "x": _num(float(r["expected_fp"]) * k, 1),                     # expected if in lineup every day
+                "i": _num(float(r["fp_if_plays"]) * k, 1), "p": _num(r["play_prob"], 3),
+                "s": _num(r["start_prob"], 3) if has_start else None, "o": _str(r.get("opponent")),
+            }
+
+    # Finished days: ESPN's lineups and points.
+    starts = _read(os.path.join(BASE, "league_daily_starts.csv"))
+    if len(starts) and "date" in starts.columns:
+        by_date = {v: k for k, v in week_dates.items()}
+        st = starts[starts["date"].astype(str).isin(by_date)]
+        for _, r in st.iterrows():
+            team = tname.get(_str(int(float(r["fantasy_team_id"]))))
+            if not team:
+                continue
+            d = by_date[str(r["date"])]
+            if d not in finished:
+                continue
+            e = entry(team, _str(r["player_id"]), _str(r["player_name"]))
+            played = str(r["played"]).lower() in ("true", "1")
+            slot_id = int(float(r["lineup_slot_id"])) if pd.notna(r["lineup_slot_id"]) else None
+            e["d"][days.index(d)] = {"a": _num(r["points"], 1) if played else 0.0, "pl": played,
+                                     "sl": ESPN_SLOT.get(slot_id, "UTIL")}
+    return {"days": days, "dates": [week_dates[d] for d in days], "final": [d in finished for d in days],
+            "teams": {t: list(v.values()) for t, v in out.items()}}
 
 
 def load_payload() -> dict:
@@ -450,6 +559,11 @@ def load_payload() -> dict:
         "marginLo": _num(r["margin_p10"]), "marginHi": _num(r["margin_p90"]),
     } for _, r in wp.iterrows()]
 
+    # Forecasts from current rosters (the default): planned moves are advice only, so no
+    # player is marked as an expected add or drop and none of them is projected at 0.
+    in_forecast = bool(meta.get("pickups_in_forecast", True))
+    if not in_forecast:
+        plan = plan.iloc[0:0]
     plan_add = {_str(r["add_player_id"]): _str(r["fantasy_team"]) for _, r in plan.iterrows()} if len(plan) else {}
     plan_drop = {_str(r["drop_player_id"]): _str(r["fantasy_team"]) for _, r in plan.iterrows()} if len(plan) else {}
 
@@ -544,6 +658,7 @@ def load_payload() -> dict:
         "history": history,
         "title": LEAGUE_TITLE, "meta": meta, "dayFull": DAY_FULL, "stats": stats, "managers": managers,
         "daily": daily_payload(teams, tdays, pdays, meta),
+        "mv": matchup_view_payload(players, pdays, tdays, teams, meta),
         "teams": team_rows, "matchups": matchups, "rosters": rosters, "standings": standings,
         "topPlayers": top_players, "topTeams": top_teams, "freeAgents": free_agents,
         "plan": moves(plan), "advice": moves(advice) if len(advice) else [],
@@ -623,6 +738,78 @@ h2{margin:0 0 4px;font-weight:700;font-stretch:110%;font-size:1.35rem;line-heigh
 .facts .r{text-align:right}
 .verdict{margin:12px 0 0;padding-top:10px;border-top:1px solid var(--line);color:var(--muted);font-size:.9rem}
 .verdict b{color:var(--ink);font-weight:600}
+
+/* Matchup screen (main tab) */
+.wrap.wide{grid-template-columns:minmax(0,1fr)}
+.wrap.wide>aside{display:none}
+.mvstrip{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:4px;margin:0 0 14px}
+.mvmu{flex:none;scroll-snap-align:start;display:grid;grid-template-columns:auto auto;gap:2px 14px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 12px;cursor:pointer;text-align:left;min-height:44px;font:inherit;color:var(--ink)}
+.mvmu span{font-size:.86rem;font-weight:600;white-space:nowrap;max-width:15ch;overflow:hidden;text-overflow:ellipsis}
+.mvmu b{font-size:.86rem;text-align:right}
+.mvmu.on{border-color:var(--a);box-shadow:inset 0 0 0 1px var(--a);background:var(--a-soft)}
+.mvgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+@media (min-width:1000px){.mvgrid{grid-template-columns:minmax(0,1fr) 380px;align-items:start}.mvrail{position:sticky;top:12px}}
+.mvcard{background:var(--surface);border:1px solid var(--line);border-radius:12px}
+.mvscore{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:8px 16px;padding:18px 18px 10px;align-items:end}
+.mvscore h2{margin:0;font-weight:800;font-stretch:112%;font-size:clamp(1.1rem,3.2vw,1.6rem);line-height:1.1}
+.mvscore p{margin:2px 0 0;color:var(--muted);font-size:.88rem}
+.mvscore .r{text-align:right}
+.mvscore .vs{color:var(--muted);font-size:.8rem;font-weight:600;padding-bottom:4px}
+.mvbig{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line)}
+.mvbig>div{padding:10px 18px 2px}
+.mvbig>div+div{border-left:1px solid var(--line);text-align:right}
+.mvbig .v{font-weight:800;font-stretch:118%;font-size:clamp(2.2rem,7vw,3.2rem);line-height:1}
+.mvbig .k{color:var(--muted);font-size:.82rem;font-weight:600}
+.mvwin{display:flex;height:8px;margin:12px 18px 4px;border-radius:4px;overflow:hidden;background:var(--chip)}
+.mvwin i{display:block;background:var(--a)} .mvwin i+i{background:var(--b)}
+.mvwt{display:flex;justify-content:space-between;margin:0 18px 8px;font-size:.85rem;font-weight:700}
+.mvfacts{display:grid;grid-template-columns:1fr auto 1fr;gap:0 12px;margin:0 18px;padding:6px 0 12px;border-top:1px solid var(--line)}
+.mvfacts span{padding:4px 0;font-size:.95rem}
+.mvfacts .k{color:var(--muted);font-size:.82rem;text-align:center;align-self:center}
+.mvfacts .r{text-align:right}
+.mvfacts .sub{display:block;font-size:.72rem;color:var(--muted)}
+.mvdays{display:flex;gap:6px;margin:14px 0 10px;overflow-x:auto;scrollbar-width:none}
+.mvday{flex:none;min-width:62px;min-height:44px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:10px;padding:5px 10px;cursor:pointer;text-align:center;line-height:1.2;font:inherit}
+.mvday b{display:block;font-size:.9rem}
+.mvday small{color:var(--muted);font-size:.74rem}
+.mvday.on{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+.mvday.on small{color:inherit;opacity:.8}
+.mvhead{display:flex;justify-content:space-between;align-items:baseline;padding:14px 14px 4px;flex-wrap:wrap;gap:4px 12px}
+.mvhead h3{margin:0;font-size:1.05rem}
+.mvhead p{margin:0;color:var(--muted);font-size:.85rem}
+.lu{width:100%;border-collapse:collapse;table-layout:fixed}
+.lu th{font-size:.74rem;color:var(--muted);font-weight:600;text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lu td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+.lu .slot{width:58px;text-align:center;background:var(--row);font-weight:700;font-size:.8rem;color:var(--muted)}
+.lu .fp{width:72px;text-align:right;font-weight:700;font-size:1.02rem}
+.lu .fp.l{text-align:left}
+.lu .fp small{display:block;font-size:.7rem;font-weight:600;color:var(--muted);white-space:nowrap}
+.lu .pl{line-height:1.25}
+.lu .pl b{display:block;font-weight:600;font-size:.93rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lu .pl>span{color:var(--muted);font-size:.78rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.lu .r{text-align:right}
+.lu tr.ng td:not(.slot){opacity:.55}
+.lu tr.sec td{background:var(--row);font-size:.74rem;font-weight:700;color:var(--muted);padding:6px 10px}
+.lu tr.tot td{font-weight:800;font-size:1.05rem}
+.lu .chip{margin-left:5px}
+.lu .chip.o{background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad)}
+.lu .chip.d{background:color-mix(in srgb,var(--b) 25%,transparent);color:var(--ink)}
+@media (max-width:600px){.lu .slot{width:40px;font-size:.7rem;padding:7px 2px}.lu .fp{width:52px;font-size:.92rem}.lu td{padding:7px 6px}.lu .pl b{font-size:.84rem}.lu th{padding:8px 6px}}
+.mvch{padding:16px 16px 10px}
+.mvch h3{margin:0;font-size:1.05rem}
+.mvch .sub{margin:2px 0 8px;color:var(--muted);font-size:.86rem}
+.mvch .sub b{color:var(--ink)}
+.mvkey{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:.8rem;color:var(--muted);margin-bottom:4px}
+.mvkey i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
+#mvchart{display:block;width:100%;height:280px;cursor:pointer}
+#mvchart text{font:600 11px var(--font);fill:var(--muted)}
+.mvdt{width:100%;border-collapse:collapse;font-size:.86rem;margin-top:6px}
+.mvdt th,.mvdt td{padding:5px 4px;text-align:right;border-bottom:1px solid var(--line)}
+.mvdt th:first-child,.mvdt td:first-child{text-align:left}
+.mvdt th{color:var(--muted);font-weight:600;font-size:.76rem}
+.mvdt td.p{color:var(--muted);font-style:italic}
+.mvdt tr.on td{background:var(--a-soft)}
+.mvnote{color:var(--muted);font-size:.82rem;margin:10px 14px 14px}
 
 /* Day-by-day matchup chart */
 .daily{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px 18px 12px;margin:0 0 16px}
@@ -827,13 +1014,14 @@ function header(){
     const o = document.createElement('option'); o.value = n; o.textContent = n; sel.appendChild(o);
   });
   sel.value = mine;
-  sel.addEventListener('change', () => { mine = sel.value; dailyMatch = null; try { localStorage.setItem('myTeam', mine); } catch (e) {} renderAll(); });
+  sel.addEventListener('change', () => { mine = sel.value; dailyMatch = null; mvMatch = null; try { localStorage.setItem('myTeam', mine); } catch (e) {} renderAll(); });
 }
 
 /* ---------- Panels ---------- */
 const nd = (D.meta || {}).next_day;
 const PANELS = [
-  {id:'matchups', label:'Matchups', render: renderMatchups},
+  {id:'matchup', label:'Matchup', render: renderMatchupView},
+  {id:'matchups', label:'All matchups', render: renderMatchups},
   {id:'season', label:'Season', render: renderSeason},
   {id:'teams', label:'Teams', render: renderTeams},
   {id:'players', label: nd ? `${day(nd)}'s top players` : 'Top players', render: renderTopPlayers},
@@ -844,8 +1032,8 @@ const PANELS = [
   {id:'history', label:'History', render: renderHistory},
   {id:'check', label:'Model check', render: renderCheck},
 ];
-let current = 'matchups';
-try { const t = localStorage.getItem('tab'); if (PANELS.some(p => p.id === t)) current = t; } catch (e) {}
+let current = 'matchup';
+try { const t = localStorage.getItem('tab2'); if (PANELS.some(p => p.id === t)) current = t; } catch (e) {}
 
 function buildTabs(){
   const nav = $('#tabs'), main = $('#panels');
@@ -878,10 +1066,177 @@ function select(id, remember){
     b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1;
     document.getElementById(`panel-${p.id}`).hidden = !on;
   });
-  if (remember) { try { localStorage.setItem('tab', id); } catch (e) {} }
+  document.querySelector('.wrap')?.classList.toggle('wide', id === 'matchup');
+  if (remember) { try { localStorage.setItem('tab2', id); } catch (e) {} }
 }
 
 
+
+/* ---------- Matchup screen (main tab) ---------- */
+let mvMatch = null, mvDay = null;
+const MV_SLOTS = ['PG','SG','SF','PF','C','G','F','UTIL','UTIL','UTIL'];
+const MV_OK = {PG:['PG'],SG:['SG'],SF:['SF'],PF:['PF'],C:['C'],G:['PG','SG'],F:['SF','PF'],UTIL:['PG','SG','SF','PF','C']};
+const mvPos = p => (p.pos || '').split(/[\/,\s]+/).filter(x => ['PG','SG','SF','PF','C'].includes(x));
+function mvState(){
+  const V = D.mv || {};
+  if (!V.days || !D.matchups.length) return null;
+  if (mvMatch === null || !D.matchups[mvMatch]) {
+    const i = D.matchups.findIndex(m => m.a === mine || m.b === mine);
+    mvMatch = i >= 0 ? i : 0;
+  }
+  if (mvDay === null) { const k = V.final.indexOf(false); mvDay = k >= 0 ? k : V.days.length - 1; }
+  return V;
+}
+// One team's lineup for day k: finished days use ESPN's actual slots; remaining days put the
+// players most often in the simulated lineup into the slots they're eligible for.
+function mvLineup(V, team, k){
+  const ps = V.teams[team] || [];
+  const ir = ps.filter(p => p.slot === 'IR' && !(p.d[k] && p.d[k].sl));
+  const start = MV_SLOTS.map(() => null), used = new Set();
+  if (V.final[k]) {
+    const played = ps.filter(p => p.d[k] && p.d[k].sl && p.d[k].sl !== 'BE' && p.d[k].sl !== 'IR');
+    MV_SLOTS.forEach((sl, i) => { const p = played.find(q => !used.has(q.id) && q.d[k].sl === sl); if (p) { start[i] = p; used.add(p.id); } });
+    played.forEach(p => { if (!used.has(p.id)) { const i = start.indexOf(null); if (i >= 0) { start[i] = p; used.add(p.id); } } });
+  } else {
+    const val = p => { const x = p.d[k]; return x ? (x.s ?? x.p ?? 0) * 1000 + (x.e ?? x.x ?? 0) : -1; };
+    const cand = ps.filter(p => p.slot !== 'IR' && p.d[k]).sort((a, b) => val(b) - val(a));
+    for (const p of cand) {
+      const x = p.d[k];
+      if ((x.s ?? 1) < 0.5 || start.indexOf(null) < 0) continue;
+      const pos = mvPos(p);
+      const i = MV_SLOTS.findIndex((sl, j) => !start[j] && (pos.length ? pos.some(q => MV_OK[sl].includes(q)) : sl === 'UTIL'));
+      if (i >= 0) { start[i] = p; used.add(p.id); }
+    }
+  }
+  const bench = ps.filter(p => !used.has(p.id) && !ir.includes(p) && (p.slot !== '' || p.d[k]))
+    .sort((a, b) => ((b.d[k] && (b.d[k].e ?? b.d[k].a)) || 0) - ((a.d[k] && (a.d[k].e ?? a.d[k].a)) || 0));
+  return {start, bench, ir};
+}
+const mvVal = (p, k, V) => { const x = p && p.d[k]; if (!x) return null; return V.final[k] ? x.a : (x.e ?? x.x); };
+function mvDayTotal(V, team, k){ return (V.teams[team] || []).reduce((t, p) => t + ((V.final[k] ? (p.d[k] && p.d[k].sl && p.d[k].sl !== 'BE' && p.d[k].sl !== 'IR' ? p.d[k].a : 0) : mvVal(p, k, V)) || 0), 0); }
+function mvPlayer(p, k, V, right){
+  const st = /^OUT|^O$/i.test(p.status) ? '<span class="chip o">O</span>' : /DAY|DTD|QUESTION|DOUBT/i.test(p.status) ? '<span class="chip d">DTD</span>' : '';
+  const x = p.d[k];
+  const where = V.final[k] ? (x ? (x.pl ? 'played' : 'did not play') : 'no game or bench')
+    : (x ? (x.o ? `v ${x.o}` : 'game') : 'no game');
+  const sub = [p.nba, mvPos(p).join(', '), where].filter(Boolean).join(' · ');
+  return `<div class="pl"><b>${right ? st : ''}${esc(p.name)}${right ? '' : st}</b><span>${esc(sub)}</span></div>`;
+}
+function mvFp(p, k, V, cls){
+  const x = p && p.d[k];
+  if (!p) return `<td class="fp ${cls}"></td>`;
+  if (!x) return `<td class="fp ${cls}"><span style="color:var(--muted)">–</span></td>`;
+  if (V.final[k]) return `<td class="fp ${cls}">${fmt(x.a, 0)}<small>${x.pl ? 'final' : 'DNP'}</small></td>`;
+  const v = x.e ?? x.x, s = x.s, tip = `${fmt(x.i,1)} FP if he plays · ${pct(x.p)} to play${s !== null && s !== undefined ? ' · in your lineup ' + pct(s) : ''}`;
+  const tag = x.p < 0.5 ? `${pct(x.p)} to play` : (s !== null && s !== undefined && s < 0.9) ? `${pct(s)} starts` : 'proj';
+  return `<td class="fp ${cls}" title="${esc(tip)}">${fmt(v, 1)}<small>${tag}</small></td>`;
+}
+function renderMatchupView(){
+  const V = mvState();
+  if (!V) return '<h2>Matchup</h2><p class="lede">No daily projections in this run.</p>';
+  const m = D.matchups[mvMatch], k = mvDay, done = V.final.every(Boolean);
+  const TA = D.teams.find(t => t.name === m.a) || {}, TB = D.teams.find(t => t.name === m.b) || {};
+  const rec = n => { const s = (D.standings || []).find(x => x.name === n); return s ? `${s.w}-${s.l}-${s.t}` : ''; };
+  const mgr = n => (D.managers || {})[n] || '';
+  const strip = D.matchups.map((x, i) => { const a = D.teams.find(t => t.name === x.a) || {}, b = D.teams.find(t => t.name === x.b) || {};
+    return `<button type="button" class="mvmu${i === mvMatch ? ' on' : ''}" data-mvm="${i}" aria-pressed="${i === mvMatch}"><span>${esc(x.a)}</span><b class="num">${fmt(a.final)}</b><span>${esc(x.b)}</span><b class="num">${fmt(b.final)}</b></button>`; }).join('');
+  const pa = pppNow(TA), pb = pppNow(TB);
+  const fact = (a, label, b, sa='', sb='') => `<span class="num">${a}${sa ? `<span class="sub">${sa}</span>` : ''}</span><span class="k">${label}</span><span class="num r">${b}${sb ? `<span class="sub">${sb}</span>` : ''}</span>`;
+  const daysHtml = V.days.map((d, i) => `<button type="button" class="mvday${i === k ? ' on' : ''}" data-mvd="${i}" aria-pressed="${i === k}"><b>${esc(d)} ${esc(dayMonth(V.dates[i]).split(' ')[0])}</b><small>${V.final[i] ? 'Final' : (i === V.final.indexOf(false) ? 'Next' : 'Projected')}</small></button>`).join('');
+  const la = mvLineup(V, m.a, k), lb = mvLineup(V, m.b, k);
+  const row = (a, b, slot) => { const ng = (!a || !a.d[k]) && (!b || !b.d[k]);
+    return `<tr class="${ng ? 'ng' : ''}"><td>${a ? mvPlayer(a, k, V) : ''}</td>${mvFp(a, k, V, '')}<td class="slot">${slot}</td>${mvFp(b, k, V, 'l')}<td class="r">${b ? mvPlayer(b, k, V, true) : ''}</td></tr>`; };
+  let body = MV_SLOTS.map((sl, i) => row(la.start[i], lb.start[i], sl)).join('');
+  const ta = mvDayTotal(V, m.a, k), tb = mvDayTotal(V, m.b, k);
+  body += `<tr class="tot"><td>Day total</td><td class="fp num">${fmt(ta, V.final[k] ? 0 : 1)}</td><td class="slot"></td><td class="fp l num">${fmt(tb, V.final[k] ? 0 : 1)}</td><td class="r">Day total</td></tr>`;
+  const nb = Math.max(la.bench.length, lb.bench.length), ni = Math.max(la.ir.length, lb.ir.length);
+  if (nb) body += `<tr class="sec"><td colspan="5">Bench</td></tr>` + Array.from({length: nb}, (_, i) => row(la.bench[i], lb.bench[i], 'BE')).join('');
+  if (ni) body += `<tr class="sec"><td colspan="5">Injured reserve</td></tr>` + Array.from({length: ni}, (_, i) => row(la.ir[i], lb.ir[i], 'IR')).join('');
+  const cnt = L => L.start.filter(p => p && p.d[k] && (V.final[k] ? p.d[k].pl : (p.d[k].p ?? 1) >= 0.5)).length;
+  const W = D.daily || {}, A = (W.teams || {})[m.a], B = (W.teams || {})[m.b];
+  const dt = (A && B) ? W.days.map((d, i) => `<tr class="${i === k ? 'on' : ''}"><td>${esc(d)}</td><td class="${W.final[i] ? '' : 'p'}">${fmt(A.pts[i])}</td><td class="${W.final[i] ? '' : 'p'}">${fmt(B.pts[i])}</td><td>${signed(A.cum[i] - B.cum[i], 0)}</td></tr>`).join('') : '';
+  const lead = (A && B) ? A.cum[k] - B.cum[k] : 0;
+  return `<div class="mvstrip" role="group" aria-label="Matchups">${strip}</div>
+  <div class="mvgrid"><div>
+    <section class="mvcard" aria-label="Score">
+      <div class="mvscore"><div><h2>${esc(m.a)}</h2><p>${esc([mgr(m.a), rec(m.a)].filter(Boolean).join(' · '))}</p></div><div class="vs">v</div>
+        <div class="r"><h2>${esc(m.b)}</h2><p>${esc([mgr(m.b), rec(m.b)].filter(Boolean).join(' · '))}</p></div></div>
+      <div class="mvbig"><div><div class="v num">${fmt(TA.final)}</div><div class="k">${done ? 'final' : `projected final · 80%: ${fmt(TA.p10)}–${fmt(TA.p90)}`}</div></div>
+        <div><div class="v num">${fmt(TB.final)}</div><div class="k">${done ? 'final' : `projected final · 80%: ${fmt(TB.p10)}–${fmt(TB.p90)}`}</div></div></div>
+      <div class="mvwin"><i style="width:${(m.aWin ?? .5) * 100}%"></i><i style="width:${(m.bWin ?? .5) * 100}%"></i></div>
+      <div class="mvwt num"><span style="color:var(--a)">${pct(m.aWin)} to win</span><span style="color:var(--b)">${pct(m.bWin)}</span></div>
+      <div class="mvfacts">
+        ${fact(fmt(TA.toDate), 'Points so far', fmt(TB.toDate))}
+        ${fact(fmt(TA.startsToDate), 'Starts so far', fmt(TB.startsToDate))}
+        ${fact(fmt(pa.v, 1), pa.last && pb.last ? 'PPP last week' : 'PPP so far', fmt(pb.v, 1), pa.last && !pb.last ? 'last week' : '', pb.last && !pa.last ? 'last week' : '')}
+        ${done ? '' : fact(fmt(TA.startsRest, 1), 'Projected starts, rest of week', fmt(TB.startsRest, 1))}
+        ${done ? '' : fact(fmt(TA.pppRest, 1), 'Projected PPP, rest of week', fmt(TB.pppRest, 1))}
+      </div>
+    </section>
+    <div class="mvdays" role="group" aria-label="Day">${daysHtml}</div>
+    <section class="mvcard" aria-label="Lineups">
+      <div class="mvhead"><h3>${esc(day(V.days[k]))} ${esc(dayMonth(V.dates[k]))} · ${V.final[k] ? 'final scores' : 'projected points'}</h3>
+        <p>${cnt(la)} v ${cnt(lb)} ${V.final[k] ? 'starts' : 'players expected to start'}</p></div>
+      <div class="tablewrap"><table class="lu num"><thead><tr><th>${esc(m.a)}</th><th class="fp" style="text-align:right">FP</th><th class="slot">Slot</th><th class="fp l">FP</th><th class="r">${esc(m.b)}</th></tr></thead><tbody>${body}</tbody></table></div>
+      <p class="mvnote">${V.final[k] ? "ESPN's lineups and scores." : "Projected FP is what each player is expected to score in his team's active lineup, so a team's players add up to its day total. Lineups are the players most often started in the simulations; the small 'starts' figure is how often he started. Tap or hover a number for his FP if he plays."}</p>
+    </section>
+  </div>
+  <aside class="mvrail"><section class="mvcard mvch" aria-label="Running total">
+    <h3>Running total</h3>
+    <p class="sub num">After ${esc(day(V.days[k]))}: <b>${fmt(A && A.cum[k])}</b> v <b>${fmt(B && B.cum[k])}</b> · ${Math.abs(lead) < 0.5 ? 'level' : `${esc(lead > 0 ? m.a : m.b)} by ${fmt(Math.abs(lead))}`}${V.final[k] ? '' : ' (projected)'}</p>
+    <div class="mvkey"><span><i style="background:var(--a)"></i>${esc(m.a)}</span><span><i style="background:var(--b)"></i>${esc(m.b)}</span><span>dashed = projected, shading = 80% range</span></div>
+    <svg id="mvchart" role="img" aria-label="Both teams' running totals by day"></svg>
+    <table class="mvdt num"><thead><tr><th>Day</th><th>${esc(mgr(m.a) || m.a)}</th><th>${esc(mgr(m.b) || m.b)}</th><th>Lead</th></tr></thead><tbody>${dt}</tbody></table>
+  </section></aside></div>`;
+}
+function drawMvChart(){
+  const svg = document.getElementById('mvchart'), V = mvState(), W = D.daily || {};
+  if (!svg || !V || !W.teams) return;
+  const m = D.matchups[mvMatch], A = W.teams[m.a], B = W.teams[m.b];
+  if (!A || !B) return;
+  const wd = svg.clientWidth; if (!wd) return;
+  const H = 280, L = 42, R = 10, T = 14, Bm = 26, n = W.days.length, k = mvDay, nf = W.final.filter(Boolean).length;
+  const top = Math.max(...A.hi, ...B.hi, ...A.cum, ...B.cum, 1) * 1.05, step = top > 1500 ? 500 : top > 600 ? 250 : 100;
+  const X = i => L + (wd - L - R) * i / n, Y = v => T + (H - T - Bm) * (1 - Math.max(0, v) / top);
+  const P = (T_, a, b, key='cum') => { const o = []; for (let i = a; i <= b; i++) o.push([X(i), Y(i ? T_[key][i-1] : 0)]); return o; };
+  const path = p => p.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join(' ');
+  const band = T_ => { if (nf >= n) return ''; const up = [], dn = [];
+    for (let i = nf; i <= n; i++) { const c = i ? T_.cum[i-1] : 0; up.push([X(i), Y(i <= nf ? c : T_.hi[i-1])]); dn.push([X(i), Y(i <= nf ? c : T_.lo[i-1])]); }
+    return path(up.concat(dn.reverse())) + ' Z'; };
+  let g = '';
+  for (let v = step; v < top; v += step) g += `<line x1="${L}" x2="${wd-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L-6}" y="${Y(v)+4}" text-anchor="end">${fmt(v)}</text>`;
+  if (nf) g += `<rect x="${L}" y="${T}" width="${X(nf)-L}" height="${H-T-Bm}" fill="var(--row)"/>`;
+  if (nf && nf < n) g += `<line x1="${X(nf)}" x2="${X(nf)}" y1="${T}" y2="${H-Bm}" stroke="var(--muted)" stroke-dasharray="3 3"/><text x="${X(nf)+4}" y="${T+10}">Today</text>`;
+  g += `<path d="${band(A)}" fill="var(--a)" opacity=".14"/><path d="${band(B)}" fill="var(--b)" opacity=".18"/>`;
+  g += `<line x1="${X(k+1)}" x2="${X(k+1)}" y1="${T}" y2="${H-Bm}" stroke="var(--ink)" opacity=".3"/>`;
+  for (const [T_, col] of [[A, 'var(--a)'], [B, 'var(--b)']]) {
+    if (nf) g += `<path d="${path(P(T_, 0, nf))}" fill="none" stroke="${col}" stroke-width="3" stroke-linejoin="round"/>`;
+    if (nf < n) g += `<path d="${path(P(T_, nf, n))}" fill="none" stroke="${col}" stroke-width="2.5" stroke-dasharray="6 5"/>`;
+    T_.cum.forEach((v, i) => g += `<circle cx="${X(i+1)}" cy="${Y(v)}" r="${i === k ? 7 : 4}" fill="${W.final[i] ? col : 'var(--surface)'}" stroke="${i === k ? 'var(--ink)' : col}" stroke-width="${i === k ? 3 : 2}"/>`);
+  }
+  W.days.forEach((d, i) => g += `<text x="${X(i+1)}" y="${H-8}" text-anchor="middle" style="${i === k ? 'fill:var(--ink)' : ''}">${esc(d)}</text><rect x="${X(i)}" y="${T}" width="${X(1)-X(0)}" height="${H-T-Bm}" fill="transparent" data-mvd="${i}"/>`);
+  svg.setAttribute('viewBox', `0 0 ${wd} ${H}`); svg.innerHTML = g;
+}
+let mvRO = null;
+function bindMatchupView(){
+  const panel = document.getElementById('panel-matchup');
+  if (!panel) return;
+  drawMvChart();
+  if (mvRO) mvRO.disconnect();
+  const svg = document.getElementById('mvchart');
+  if (svg) { mvRO = new ResizeObserver(drawMvChart); mvRO.observe(svg); }
+  if (panel.dataset.bound) return;
+  panel.dataset.bound = '1';
+  panel.addEventListener('click', e => {
+    const t = e.target.closest('[data-mvd],[data-mvm]');
+    if (!t) return;
+    if (t.dataset.mvd !== undefined) mvDay = +t.dataset.mvd; else mvMatch = +t.dataset.mvm;
+    const y = window.scrollY;
+    panel.innerHTML = renderMatchupView();
+    bindMatchupView();
+    window.scrollTo(0, y);
+  });
+}
 /* ---------- Day-by-day chart ---------- */
 let dailyMatch = null, dailyDay = null;
 function dailyState(){
@@ -1030,7 +1385,7 @@ function renderTeams(){
   const win = {}; D.matchups.forEach(m => { win[m.a] = m.aWin; win[m.b] = m.bWin; });
   const rows = [...D.teams].sort((a,b) => (b.final||0) - (a.final||0));
   const hasPick = rows.some(t => t.pickups !== null && t.pickups !== undefined);
-  return `<h2>Teams</h2><p class="lede">Every team's projected weekly total, ranked. Projections assume each manager makes their usual number of pickups${hasPick ? '; the From pickups column shows how many points those expected pickups add compared with keeping the current roster' : ''}.</p>
+  return `<h2>Teams</h2><p class="lede">Every team's projected weekly total, ranked. ${(D.meta||{}).pickups_in_forecast === false ? "Projections use each team's current roster; pickups aren't added in" : 'Projections assume each manager makes their usual number of pickups'}${hasPick ? '; the From pickups column shows how many points those expected pickups add compared with keeping the current roster' : ''}.</p>
   <div class="tablewrap"><table class="num tight"><thead><tr>
     <th scope="col">Team</th><th scope="col">Projected</th>${hasPick ? '<th scope="col">From pickups</th>' : ''}<th scope="col" class="opt">80% range</th><th scope="col">Win chance</th>
     <th scope="col" class="opt">Points so far</th><th scope="col" class="opt">Starts so far</th><th scope="col">PPP so far</th>
@@ -1389,6 +1744,7 @@ function renderAll(){
   bindStats();
   bindHistory();
   bindDaily();
+  bindMatchupView();
   document.querySelectorAll('#panel-matchups [data-dmatch]').forEach(b => b.addEventListener('click', () => {
     dailyMatch = +b.dataset.dmatch;
     const el = document.getElementById('daily');

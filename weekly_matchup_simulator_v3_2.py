@@ -184,6 +184,11 @@ PLANNER_FA_CANDIDATES = 15          # free agents considered per day (best rest-
 MAX_ADDS_IF_UNLIMITED = 7           # cap when the league has no weekly acquisition limit
 DEFAULT_ADDS_IF_UNKNOWN = 2         # per team when ESPN acquisition data is unavailable
 PUBLISH_PICKUP_ADVICE = True        # False = the public page shows expected moves but no advice
+# False (default): forecasts use each team's CURRENT roster, and pickups are advice only.
+# The self-test found forecasts with planned pickups ran about 4-5% too high (planned
+# streaming added ~40 FP a team-week that real managers didn't get). True = old behaviour,
+# where every team's expected adds/drops are played out in the forecast.
+PICKUPS_IN_FORECAST = False
 # Self-test corrections learned from past weeks by model_check.py (history/calibration.json).
 # False = always use the raw simulation.
 USE_LEARNED_CORRECTIONS = True
@@ -2249,8 +2254,34 @@ def lineup_value(players, day, exp_val, elig):
     return float(M[r, c].sum())
 
 
+def current_fpg_values(merged: pd.DataFrame, exp_if_plays: dict | None) -> dict:
+    """
+    Each player's per-game value NOW, for drop decisions and replacement level:
+        1. the model's expected FP per game this week (updated every run: current form,
+           role, injuries to teammates, matchups), averaged over his remaining games
+        2. no game left this week (injured, etc.): ESPN's actual average this season
+        3. no games this season yet: ESPN's season projection
+    The old code used only (3), ESPN's preseason projection, so players who had played
+    far better than projected could be planned as drops.
+    """
+    per = defaultdict(list)
+    for (pid, _day), v in (exp_if_plays or {}).items():
+        if v is not None and np.isfinite(v):
+            per[norm_id(pid)].append(float(v))
+    out = {}
+    for _, r in merged.iterrows():
+        pid = norm_id(r["player_id"])
+        if per.get(pid):
+            out[pid] = max(float(np.mean(per[pid])), 0.0)
+            continue
+        act = pd.to_numeric(pd.Series([r.get("actual_fp_avg")]), errors="coerce").iloc[0]
+        out[pid] = max(float(act), 0.0) if pd.notna(act) else projected_fpg(r)
+    return out
+
+
 def plan_pickups(merged: pd.DataFrame, rostered: pd.DataFrame, exp_val: dict, start_day: int,
-                 team_caps: dict, replacement_fpg: float, min_gain: float = None):
+                 team_caps: dict, replacement_fpg: float, min_gain: float = None,
+                 fpg_now: dict | None = None):
     """
     Day-by-day streaming plan for every fantasy team, chosen from PRE-GAME
     expected values only (never simulated results).
@@ -2266,7 +2297,14 @@ def plan_pickups(merged: pd.DataFrame, rostered: pd.DataFrame, exp_val: dict, st
     min_gain = MIN_STREAM_GAIN if min_gain is None else min_gain
     days = DAY_NAMES[start_day:]
     elig = {norm_id(r["player_id"]): parse_eligible_slot_ids(r["eligible_slot_ids"]) for _, r in merged.iterrows()}
-    fpg = {norm_id(r["player_id"]): projected_fpg(r) for _, r in merged.iterrows()}
+    if fpg_now:
+        fpg = dict(fpg_now)
+        fa_vals = [fpg.get(norm_id(p), 0.0) for p, st in zip(merged["player_id"], merged["roster_status"])
+                   if str(st).upper() == "FREE_AGENT"]
+        if fa_vals:      # same rule as estimate_replacement_level (80th percentile of free agents)
+            replacement_fpg = float(np.quantile(fa_vals, 0.80))
+    else:
+        fpg = {norm_id(r["player_id"]): projected_fpg(r) for _, r in merged.iterrows()}
     name = {norm_id(r["player_id"]): str(r["player_name"]) for _, r in merged.iterrows()}
     drop_line = replacement_fpg + STREAM_DROP_MARGIN
 
@@ -2423,6 +2461,8 @@ def simulate_week(
     day_played = defaultdict(int)
     team_day_sum = defaultdict(float)
     team_day_roster_sum = defaultdict(float)     # same, players already on the roster only
+    day_active_fp = defaultdict(float)           # (pid, day) FP that counted for his fantasy team
+    day_started = defaultdict(int)               # (pid, day) sims in which he was in the active lineup and played
     rng = np.random.default_rng(seed)
     id_to_team, id_to_player, team_names = fantasy_team_maps(rostered)
     fantasy_team_ids = sorted(team_names)
@@ -2687,6 +2727,9 @@ def simulate_week(
                     if fantasy_team_id is not None:
                         team_scores[fantasy_team_id][sim_index] += pgame.fantasy_points
                         team_day_sum[(fantasy_team_id, day)] += pgame.fantasy_points
+                        day_active_fp[(pid, day)] += pgame.fantasy_points
+                        if float(getattr(pgame, "minutes", 0.0) or 0.0) > 0.0:
+                            day_started[(pid, day)] += 1
                         if pid in start_rostered_pids:
                             team_day_roster_sum[(fantasy_team_id, day)] += pgame.fantasy_points
                         if float(getattr(pgame, "minutes", 0.0) or 0.0) > 0.0:
@@ -2883,6 +2926,8 @@ def simulate_week(
     injury_diagnostics["day_played"] = day_played
     injury_diagnostics["team_day_sum"] = team_day_sum
     injury_diagnostics["team_day_roster_sum"] = team_day_roster_sum
+    injury_diagnostics["day_active_fp"] = day_active_fp
+    injury_diagnostics["day_started"] = day_started
     injury_diagnostics["sims"] = sims
     return team_scores, player_active_fp, player_game_fp, player_games, team_names, id_to_player, rotation_audit, injury_diagnostics
 
@@ -2973,6 +3018,8 @@ def _merge_blocks(blocks, sizes):
     merged_diag["day_played"] = add([d["day_played"] for d in diags], int)
     merged_diag["team_day_sum"] = add([d["team_day_sum"] for d in diags], float)
     merged_diag["team_day_roster_sum"] = add([d.get("team_day_roster_sum", {}) for d in diags], float)
+    merged_diag["day_active_fp"] = add([d.get("day_active_fp", {}) for d in diags], float)
+    merged_diag["day_started"] = add([d.get("day_started", {}) for d in diags], int)
     merged_diag["sims"] = int(sum(sizes))
     return team_scores, pa_fp, pg_fp, player_games, team_names, id_to_player, merged_audit, merged_diag
 
@@ -3072,6 +3119,10 @@ def write_daily_outputs(diag, team_proj, merged, rostered, moves, team_names_all
             "expected_fp": total / n,
             "play_prob": diag["day_played"].get((pid, day), 0) / n,
             "fp_if_plays": (total / diag["day_played"][(pid, day)]) if diag["day_played"].get((pid, day)) else 0.0,
+            # Share of simulations in which he played in his fantasy team's active lineup, and the
+            # FP he scored there (a team's players add up exactly to its daily projection).
+            "start_prob": diag.get("day_started", {}).get((pid, day), 0) / n,
+            "expected_fp_active": diag.get("day_active_fp", {}).get((pid, day), 0.0) / n,
             "planned_add_by": planned_by.get(pid, ""),
             "planned_drop_by": dropped_by.get(pid, ""),
         })
@@ -3404,13 +3455,14 @@ def main():
     moves, advice = [], []
     if PICKUPS_ENABLED and start_day < 7:
         caps, left_caps, cap_notes = acquisition_caps(matchups, list(team_names_all))
-        moves = plan_pickups(merged, rostered, exp_uncond, start_day, caps, replacement_fpg)
+        fpg_now = current_fpg_values(merged, exp_if_plays)
+        moves = plan_pickups(merged, rostered, exp_uncond, start_day, caps, replacement_fpg, fpg_now=fpg_now)
         # Advice: each team's best moves with ALL its adds, others acting as usual.
         for tid in team_names_all:
             trial = dict(caps)
             trial[tid] = left_caps.get(tid, caps.get(tid, 0))
             advice += [dict(mv, adds_left=trial[tid]) for mv in
-                       plan_pickups(merged, rostered, exp_uncond, start_day, trial, replacement_fpg)
+                       plan_pickups(merged, rostered, exp_uncond, start_day, trial, replacement_fpg, fpg_now=fpg_now)
                        if mv["fantasy_team_id"] == tid]
         print()
         print("=" * 100)
@@ -3439,6 +3491,11 @@ def main():
         print(f"\nBest moves for {MY_TEAM_NAME} ({len(mine)}):")
         for a in mine:
             print(f"  {a['day']}: add {a['add_player']}, drop {a['drop_player']}  (+{a['expected_gain']:.1f} expected FP)")
+    # The moves that are played out in the forecast (none unless PICKUPS_IN_FORECAST).
+    planned_moves = moves
+    moves = moves if PICKUPS_IN_FORECAST else []
+    if planned_moves and not PICKUPS_IN_FORECAST:
+        print("Forecast uses current rosters; the moves above are advice only (PICKUPS_IN_FORECAST = False).")
     roster_template = build_roster_template(rostered, merged, moves)
     LINEUP_VALUES.clear()
     LINEUP_VALUES.update(exp_if_plays)
@@ -3500,6 +3557,9 @@ def main():
     # Same week without any pickups, so the page can show what expected pickups add and
     # the self-test can check which version predicts real scores better.
     effect_rows = []
+    if not PICKUPS_IN_FORECAST:
+        pd.DataFrame({norm_id(t): np.round(v, 2) for t, v in team_scores.items()}).to_csv(
+            output_path("team_rest_samples_nopickups"), index=False)
     if moves and start_day < 7 and NO_PICKUP_SIMS > 0:
         print(f"\nComparison run without pickups: {NO_PICKUP_SIMS} simulations ...", flush=True)
         with contextlib.redirect_stdout(io.StringIO()):
@@ -3684,6 +3744,7 @@ def main():
         "my_team": MY_TEAM_NAME,
         "matchup_context": bool(event_poss),
         "pickups": bool(PICKUPS_ENABLED),
+        "pickups_in_forecast": bool(PICKUPS_IN_FORECAST),
         "next_day": next_game_day(event_schedule, start_day),
         "week_dates": {d: str((WEEK_START + pd.Timedelta(days=i)).date()) for i, d in enumerate(DAY_NAMES)},
     }
