@@ -405,7 +405,29 @@ def injury_payload(standings_src: pd.DataFrame) -> dict:
     cur = int(standings_src["matchup_period"].iloc[0])
 
     box["player_id"] = box["player_id"].map(lambda v: _str(int(float(v))) if pd.notna(v) else "")
-    team_played = set(zip(box["nba_team"].astype(str), box["date"].astype(str)))
+    ros["player_id"] = ros["player_id"].map(lambda v: _str(int(float(v))) if pd.notna(v) else "")
+    ros["played"] = ros["played"].astype(str).str.lower().isin(["true", "1"])
+
+    # The box-score file dates each game in UTC; the rosters use US Eastern dates. An evening
+    # game (most of them, after daylight saving ends) is a day later in UTC. Each game's Eastern
+    # date is found by matching its players' fantasy points with the daily rosters (the UTC date
+    # or the day before); a game with no match keeps no date and counts nothing.
+    pts = {(p, str(d)): float(v) for p, d, v, pl in
+           zip(ros["player_id"], ros["date"], pd.to_numeric(ros["points"], errors="coerce"), ros["played"]) if pl}
+    game_date = {}
+    for gid, g in box.groupby("game_id"):
+        utc = pd.to_datetime(str(g["date"].iloc[0]), errors="coerce")
+        if pd.isna(utc):
+            continue
+        votes = {}
+        for cand in (str((utc - pd.Timedelta(days=1)).date()), str(utc.date())):
+            votes[cand] = sum(1 for p, v in zip(g["player_id"], g["fantasy_points"])
+                              if (p, cand) in pts and abs(pts[(p, cand)] - float(v)) <= 1.0)
+        best = max(votes, key=votes.get)
+        if votes[best] > 0:
+            game_date[gid] = best
+    box["et_date"] = box["game_id"].map(game_date)
+    team_played = set(zip(box["nba_team"].astype(str), box["et_date"].astype(str)))
     avg = box.groupby("player_id")["fantasy_points"].mean().to_dict()
     gp = box.groupby("player_id").size().to_dict()
     # Last season's average (by name) for players with no games yet this season.
@@ -418,12 +440,10 @@ def injury_payload(standings_src: pd.DataFrame) -> dict:
     except Exception:
         pass
 
-    ros["player_id"] = ros["player_id"].map(lambda v: _str(int(float(v))) if pd.notna(v) else "")
     ros["tid"] = ros["fantasy_team_id"].map(lambda v: _str(int(float(v))))
     ros["value"] = [avg.get(p) if gp.get(p, 0) >= 3 else last.get(str(n).lower(), avg.get(p))
                     for p, n in zip(ros["player_id"], ros["player_name"])]
     ros["value"] = pd.to_numeric(ros["value"], errors="coerce")
-    ros["played"] = ros["played"].astype(str).str.lower().isin(["true", "1"])
     ros["rank"] = ros.groupby(["tid", "date"])["value"].rank(method="first", ascending=False)
     ros["team_game"] = [(t, str(d)) in team_played for t, d in zip(ros["nba_team"].astype(str), ros["date"])]
     miss = ros[ros["team_game"] & ~ros["played"] & (ros["rank"] <= 10) & ros["value"].notna()].copy()
@@ -445,6 +465,8 @@ def injury_payload(standings_src: pd.DataFrame) -> dict:
     players = [{"name": _str(r["player_name"]), "team": name.get(r["tid"], ""), "lost": _num(r["lost"], 0),
                 "games": int(r["games"]), "avg": _num(r["avg"], 1)} for _, r in top.iterrows()]
     days = int(ros["date"].nunique())
+    print(f"Injury losses: {len(game_date)} of {box['game_id'].nunique()} games dated, "
+          f"{len(miss)} missed player-games counted over {days} days")
     return {"teams": teams, "players": players, "days": days, "week": cur}
 
 
