@@ -1098,15 +1098,22 @@ function mvLineup(V, team, k){
     MV_SLOTS.forEach((sl, i) => { const p = played.find(q => !used.has(q.id) && q.d[k].sl === sl); if (p) { start[i] = p; used.add(p.id); } });
     played.forEach(p => { if (!used.has(p.id)) { const i = start.indexOf(null); if (i >= 0) { start[i] = p; used.add(p.id); } } });
   } else {
+    // Most-started players first; every player with a game who ever starts gets a slot while one
+    // is free. Slots are matched (not first-come) so a flexible player moves over to make room.
     const val = p => { const x = p.d[k]; return x ? (x.s ?? x.p ?? 0) * 1000 + (x.e ?? x.x ?? 0) : -1; };
-    const cand = ps.filter(p => p.slot !== 'IR' && p.d[k]).sort((a, b) => val(b) - val(a));
-    for (const p of cand) {
-      const x = p.d[k];
-      if ((x.s ?? 1) < 0.5 || start.indexOf(null) < 0) continue;
-      const pos = mvPos(p);
-      const i = MV_SLOTS.findIndex((sl, j) => !start[j] && (pos.length ? pos.some(q => MV_OK[sl].includes(q)) : sl === 'UTIL'));
-      if (i >= 0) { start[i] = p; used.add(p.id); }
-    }
+    const cand = ps.filter(p => p.slot !== 'IR' && p.d[k] && ((p.d[k].s ?? p.d[k].p ?? 0) > 0))
+      .sort((a, b) => val(b) - val(a));
+    const fits = p => { const pos = mvPos(p); return MV_SLOTS.map(sl => pos.length ? pos.some(q => MV_OK[sl].includes(q)) : sl === 'UTIL'); };
+    const place = (p, seen) => {
+      const f = fits(p);
+      for (let j = 0; j < MV_SLOTS.length; j++) {
+        if (!f[j] || seen[j]) continue;
+        seen[j] = true;
+        if (!start[j] || place(start[j], seen)) { start[j] = p; return true; }
+      }
+      return false;
+    };
+    for (const p of cand) if (place(p, MV_SLOTS.map(() => false))) used.add(p.id);
   }
   const bench = ps.filter(p => !used.has(p.id) && !ir.includes(p) && (p.slot !== '' || p.d[k]))
     .sort((a, b) => ((b.d[k] && (b.d[k].e ?? b.d[k].a)) || 0) - ((a.d[k] && (a.d[k].e ?? a.d[k].a)) || 0));
