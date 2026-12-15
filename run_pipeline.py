@@ -38,6 +38,7 @@ STEPS = [   # (label, script, required)
     ("Self-test", "model_check.py", False),
     ("NBA records since 2023-24", "nba_history.py", False),
     ("Dashboard page", "build_dashboard.py", True),
+    ("Stats for questions", "export_stats.py", False),
 ]
 
 

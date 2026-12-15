@@ -1105,7 +1105,7 @@ td.wrapcell{white-space:normal;min-width:9rem}
 td.wrapcell .sub{white-space:normal}
 table.tight th,table.tight td{padding:10px 9px}
 table.tight thead th{white-space:normal;vertical-align:bottom;line-height:1.25}
-.only-sm{display:none}
+.only-sm,td .sub.only-sm{display:none}
 @media (max-width:700px){ .opt, td .sub.opt{display:none} .only-sm, td .sub.only-sm{display:block} th,td{padding:9px 8px} td.wrapcell{min-width:7rem} #ppp-table th,#ppp-table td{padding:9px 6px} }
 @media (min-width:1000px){aside .card{position:sticky;top:16px}}
 @media (prefers-reduced-motion: reduce){.tug .sa,.tug .sb{transition:none}}
