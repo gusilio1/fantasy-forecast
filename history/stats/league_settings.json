@@ -1,0 +1,174 @@
+{
+ "matchup_period_count": 18,
+ "playoff_team_count": 6,
+ "playoff_matchup_period_length": 1,
+ "playoff_seeding_rule": "H2H_RECORD",
+ "matchup_periods": {
+  "1": [
+   1
+  ],
+  "2": [
+   2
+  ],
+  "3": [
+   3
+  ],
+  "4": [
+   4
+  ],
+  "5": [
+   5
+  ],
+  "6": [
+   6
+  ],
+  "7": [
+   7
+  ],
+  "8": [
+   8
+  ],
+  "9": [
+   9
+  ],
+  "10": [
+   10
+  ],
+  "11": [
+   11
+  ],
+  "12": [
+   12
+  ],
+  "13": [
+   13
+  ],
+  "14": [
+   14
+  ],
+  "15": [
+   15
+  ],
+  "16": [
+   16
+  ],
+  "17": [
+   17
+  ],
+  "18": [
+   18
+  ],
+  "19": [
+   19
+  ],
+  "20": [
+   20
+  ],
+  "21": [
+   21
+  ]
+ },
+ "divisions": [
+  {
+   "id": 0,
+   "name": "East",
+   "size": 6
+  },
+  {
+   "id": 1,
+   "name": "West",
+   "size": 6
+  }
+ ],
+ "status": {
+  "activatedDate": 1789176768442,
+  "createdAsLeagueType": 2,
+  "creationInfo": {
+   "clientAddress": null,
+   "platform": "kona-prod-edae8cc30e4b032d7bd24f6807b333ce0fffb513",
+   "source": "{BE2CF299-27F3-411C-A275-1CA98AE07542}"
+  },
+  "currentLeagueType": 0,
+  "currentMatchupPeriod": 9,
+  "finalScoringPeriod": 153,
+  "firstScoringPeriod": 1,
+  "isActive": true,
+  "isExpired": false,
+  "isFull": true,
+  "isPlayoffMatchupEdited": false,
+  "isToBeDeleted": false,
+  "isViewable": false,
+  "isWaiverOrderEdited": false,
+  "lastUpdateInfo": {
+   "clientAddress": null,
+   "platform": null,
+   "source": "{BE2CF299-27F3-411C-A275-1CA98AE07542}"
+  },
+  "latestScoringPeriod": 61,
+  "previousSeasons": [
+   2024,
+   2025,
+   2026
+  ],
+  "standingsUpdateDate": 1797667239998,
+  "teamsJoined": 12,
+  "transactionScoringPeriod": 61,
+  "waiverLastExecutionDate": 1797581961154,
+  "waiverProcessStatus": {
+   "2026-10-04T07:44:54.257+00:00": 1,
+   "2026-10-28T07:32:53.318+00:00": 1,
+   "2026-11-09T09:01:43.607+00:00": 1,
+   "2026-12-07T09:00:56.162+00:00": 1
+  }
+ },
+ "teams": {
+  "1": {
+   "name": "Gustavo Giants ",
+   "division_id": 0
+  },
+  "3": {
+   "name": "The Big KAT-astrophy",
+   "division_id": 1
+  },
+  "4": {
+   "name": "Souv's malakas",
+   "division_id": 1
+  },
+  "5": {
+   "name": "EDGING YOUNG ANTS",
+   "division_id": 0
+  },
+  "6": {
+   "name": "Scoot N Shoot",
+   "division_id": 1
+  },
+  "7": {
+   "name": "Shai Hulud",
+   "division_id": 1
+  },
+  "8": {
+   "name": "Da Champ",
+   "division_id": 1
+  },
+  "9": {
+   "name": "Pope Perkins",
+   "division_id": 1
+  },
+  "11": {
+   "name": "PBNOJ",
+   "division_id": 0
+  },
+  "12": {
+   "name": "trembanyama ",
+   "division_id": 0
+  },
+  "13": {
+   "name": "spida man",
+   "division_id": 0
+  },
+  "14": {
+   "name": "Flagg favorites",
+   "division_id": 0
+  }
+ }
+}

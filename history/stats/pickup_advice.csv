@@ -1,0 +1,9 @@
+day,fantasy_team_id,fantasy_team,add_player_id,add_player,drop_player_id,drop_player,expected_gain,add_expected_rest_of_week,drop_expected_rest_of_week,drop_projected_fpg,adds_left
+Sat,3,The Big KAT-astrophy,4280151,Corey Kispert,3914044,Landry Shamet,45.27,45.27,0.0,21.22,1
+Sat,4,Souv's malakas,4280151,Corey Kispert,5061589,Yves Missi,28.33,45.27,16.94,16.94,1
+Sat,6,Scoot N Shoot,4280151,Corey Kispert,4683678,Scoot Henderson,26.75,45.27,18.52,18.52,3
+Sat,7,Shai Hulud,4348700,Goga Bitadze,5107199,Daniss Jenkins,6.55,29.07,22.52,22.52,3
+Sat,9,Pope Perkins,4397020,Luguentz Dort,4683778,Jared McCain,18.46,40.47,22.01,22.01,2
+Sun,9,Pope Perkins,2530530,T.J. McConnell,4397020,Luguentz Dort,6.38,25.66,19.28,20.27,2
+Sat,13,spida man,4397020,Luguentz Dort,4397077,Jaxson Hayes,19.41,40.47,21.06,21.06,2
+Sun,13,spida man,2530530,T.J. McConnell,4397020,Luguentz Dort,6.38,25.66,19.28,20.27,2
