@@ -23,6 +23,7 @@ Run after weekly_matchup_simulator_v3_2.py. Open site/index.html to preview.
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 import math
 
 import numpy as np
@@ -58,6 +59,9 @@ TEAM_HISTORY_IDS = {
     3: "Jackson",    # The Big KAT-astrophy
     6: "Ryder",      # Scoot N Shoot
 }
+# Relative PPP is shown on a PPP scale: league average over the same weeks = this value.
+RELATIVE_PPP_BASE = 35.0
+
 # Mid-season takeovers: (season, first week, last week, name in the spreadsheet, who it was).
 # Jay took over Smit's team in 2025-26 at 5-4, so weeks 1-9 were Smit's.
 MANAGER_CHANGES = [("2025-26", 1, 9, "Jay", "Smit")]
@@ -107,6 +111,18 @@ def league_stats(standings_src: pd.DataFrame) -> dict:
         st = frame["starts"].sum()
         return (float(frame["espn_points"].sum() / st), int(st)) if st > 0 else (None, int(st))
 
+    # Relative PPP: a team's PPP against the whole league's PPP in the same weeks, on a PPP scale
+    # where league average = RELATIVE_PPP_BASE. Over several weeks each week's league PPP is weighted by the team's own starts
+    # that week, so a low-scoring week for everyone doesn't count against anyone.
+    by_wk = td.groupby("matchup_period")[["espn_points", "starts"]].sum()
+    league_wk = (by_wk["espn_points"] / by_wk["starts"].where(by_wk["starts"] > 0)).to_dict()
+
+    def rel(frame):
+        wk = frame.groupby("matchup_period")[["espn_points", "starts"]].sum()
+        expected = sum(st * league_wk.get(mp, float("nan")) for mp, st in wk["starts"].items() if st > 0)
+        return (float(RELATIVE_PPP_BASE * wk["espn_points"].sum() / expected)
+                if expected and expected == expected else None)
+
     rows = []
     for tid, g in td.groupby("fantasy_team_id"):
         tw, tw_st = ppp(g[g["matchup_period"] == cur])
@@ -118,7 +134,11 @@ def league_stats(standings_src: pd.DataFrame) -> dict:
         rows.append({"team": name.get(tid, str(tid)), "manager": mgr.get(tid, ""),
                      "week": _num(tw), "weekStarts": tw_st, "lastWeek": _num(lw), "lastWeekStarts": lw_st,
                      "last3": _num(l3), "last3Starts": l3_st,
-                     "season": _num(se), "seasonStarts": se_st})
+                     "season": _num(se), "seasonStarts": se_st,
+                     "weekRel": _num(rel(g[g["matchup_period"] == cur]), 1),
+                     "lastWeekRel": _num(rel(g[g["matchup_period"] == cur - 1]), 1),
+                     "last3Rel": _num(rel(g[g["matchup_period"].between(l3_end - 2, l3_end)]), 1),
+                     "seasonRel": _num(rel(g), 1)})
 
     who = lambda tid: {"team": name.get(tid, str(tid)), "manager": mgr.get(tid, "")}
     records = []
@@ -158,7 +178,7 @@ def league_stats(standings_src: pd.DataFrame) -> dict:
             t = top_games[0]
             records.insert(0, {"label": "Highest single game", "value": t["points"], "unit": "points",
                                "team": t["team"], "manager": t["manager"], "player": t["player"], "when": t["when"]})
-    return {"ppp": rows, "records": records, "topGames": top_games,
+    return {"pppBase": RELATIVE_PPP_BASE, "ppp": rows, "records": records, "topGames": top_games,
             "weeksDone": int(weeks["matchup_period"].nunique()) if len(weeks) else 0, "currentWeek": cur}
 
 
@@ -441,33 +461,99 @@ def injury_payload(standings_src: pd.DataFrame) -> dict:
         pass
 
     ros["tid"] = ros["fantasy_team_id"].map(lambda v: _str(int(float(v))))
-    ros["value"] = [avg.get(p) if gp.get(p, 0) >= 3 else last.get(str(n).lower(), avg.get(p))
-                    for p, n in zip(ros["player_id"], ros["player_name"])]
+    ros["date"] = ros["date"].astype(str)
+
+    # Dropped while injured: a player who leaves a roster and misses his NBA team's next game
+    # stays charged to the team that dropped him until he plays again, another team picks him
+    # up, or the season's finished days run out (season-ending injuries keep counting).
+    played_dates = defaultdict(set)
+    for p, d in zip(box["player_id"], box["et_date"]):
+        if isinstance(d, str):
+            played_dates[p].add(d)
+    team_dates = defaultdict(list)
+    for t, d in sorted(team_played, key=lambda x: str(x[1])):
+        if isinstance(d, str) and d and d != "nan":
+            team_dates[t].append(d)
+    all_days = sorted(ros["date"].unique())
+    on_roster = set(zip(ros["player_id"], ros["date"]))
+    mp_of = dict(zip(ros["date"], ros["matchup_period"]))
+    phantom = []
+    for (pid, tid), g in ros.sort_values("date").groupby(["player_id", "tid"]):
+        last_day = g["date"].iloc[-1]
+        if last_day == all_days[-1]:
+            continue                                    # still on that roster
+        nba = str(g["nba_team"].iloc[-1])
+        later = [d for d in team_dates.get(nba, []) if d > last_day]
+        if not later or later[0] in played_dates[pid]:
+            continue                                    # healthy drop: played the next game
+        for d in later:
+            if d in played_dates[pid] or (pid, d) in on_roster:
+                break                                   # back playing, or another team has him
+            phantom.append({"player_id": pid, "player_name": g["player_name"].iloc[-1], "tid": tid,
+                            "fantasy_team_id": g["fantasy_team_id"].iloc[-1], "nba_team": nba, "date": d,
+                            "matchup_period": mp_of.get(d), "played": False, "points": 0.0,
+                            "lineup_slot_id": None, "dropped": True})
+    if phantom:
+        ros = pd.concat([ros.assign(dropped=False), pd.DataFrame(phantom)], ignore_index=True)
+    else:
+        ros["dropped"] = False
+
+    # Value per game: this season's average, blended with last season's while he has few
+    # games (8 games' weight on last season), so a player hurt early isn't valued on 2-3 games.
+    def value(p, n):
+        this, k = avg.get(p), gp.get(p, 0)
+        prev = last.get(str(n).lower())
+        if prev is None or prev != prev:
+            return this
+        if this is None or k == 0:
+            return prev
+        return (k * this + 8 * prev) / (k + 8)
+    ros["value"] = [value(p, n) for p, n in zip(ros["player_id"], ros["player_name"])]
     ros["value"] = pd.to_numeric(ros["value"], errors="coerce")
     ros["rank"] = ros.groupby(["tid", "date"])["value"].rank(method="first", ascending=False)
     ros["team_game"] = [(t, str(d)) in team_played for t, d in zip(ros["nba_team"].astype(str), ros["date"])]
-    miss = ros[ros["team_game"] & ~ros["played"] & (ros["rank"] <= 10) & ros["value"].notna()].copy()
+    ros["played"] = ros["played"].astype(bool)
+    # "Would have started": one of the team's 10 best by average that day, or a player that team
+    # actually started on at least half the days he played for them.
+    slot = pd.to_numeric(ros["lineup_slot_id"], errors="coerce")
+    ros["active"] = ros["played"] & slot.notna() & ~slot.isin([12, 13])
+    pl = ros[ros["played"]].groupby(["player_id", "tid"])["active"].mean()
+    ros["start_rate"] = [pl.get((p, t), 0.0) for p, t in zip(ros["player_id"], ros["tid"])]
+    miss = ros[ros["team_game"] & ~ros["played"] & ((ros["rank"] <= 10) | (ros["start_rate"] >= 0.5))
+               & ros["value"].notna()].copy()
+
+    # Team totals are net of a replacement, the same for every missed game whatever slot he was
+    # in (bench, active or IR is the manager's choice, not part of the cost): his average minus
+    # the replacement level, the average points per start by players a team started from
+    # outside its 10 best that day (streamers and fill-ins) this season.
+    # The "costliest absences" list uses the pure points lost (his full average per game).
+    real = ros[~ros["dropped"].astype(bool)]
+    fill = real[real["active"] & (real["rank"] > 10)]
+    repl = float(pd.to_numeric(fill["points"], errors="coerce").mean()) if len(fill) else 24.0
+    miss["full_value"] = miss["value"]
+    miss["value"] = (miss["value"] - repl).clip(lower=0)
     miss["matchup_period"] = pd.to_numeric(miss["matchup_period"], errors="coerce")
 
     teams = []
     for tid, n in name.items():
         x = miss[miss["tid"] == tid]
         wk = x[x["matchup_period"] == cur]
-        by_p = (x.groupby("player_name").agg(lost=("value", "sum"), games=("value", "size"))
+        by_p = (x.groupby("player_name").agg(lost=("value", "sum"), games=("value", "size"), dropped=("dropped", "any"))
                 .sort_values("lost", ascending=False).head(4))
         teams.append({"team": n, "manager": mgr.get(tid, ""), "season": _num(x["value"].sum(), 0),
                       "week": _num(wk["value"].sum(), 0), "games": int(len(x)), "weekGames": int(len(wk)),
-                      "players": [{"name": _str(p), "lost": _num(r["lost"], 0), "games": int(r["games"])}
-                                  for p, r in by_p.iterrows()]})
+                      "players": [{"name": _str(p), "lost": _num(r["lost"], 0), "games": int(r["games"]),
+                                   "dropped": bool(r["dropped"])} for p, r in by_p.iterrows()]})
     teams.sort(key=lambda r: -(r["season"] or 0))
-    top = (miss.groupby(["player_name", "tid"]).agg(lost=("value", "sum"), games=("value", "size"), avg=("value", "mean"))
+    top = (miss.groupby(["player_name", "tid"]).agg(lost=("full_value", "sum"), games=("value", "size"), avg=("full_value", "mean"),
+                                                    dropped=("dropped", "any"))
            .sort_values("lost", ascending=False).head(12).reset_index())
     players = [{"name": _str(r["player_name"]), "team": name.get(r["tid"], ""), "lost": _num(r["lost"], 0),
-                "games": int(r["games"]), "avg": _num(r["avg"], 1)} for _, r in top.iterrows()]
+                "games": int(r["games"]), "avg": _num(r["avg"], 1), "dropped": bool(r["dropped"])} for _, r in top.iterrows()]
     days = int(ros["date"].nunique())
     print(f"Injury losses: {len(game_date)} of {box['game_id'].nunique()} games dated, "
-          f"{len(miss)} missed player-games counted over {days} days")
-    return {"teams": teams, "players": players, "days": days, "week": cur}
+          f"{len(miss)} missed player-games counted over {days} days (replacement level {repl:.1f})")
+    return {"teams": teams, "players": players, "days": days, "week": cur, "replacement": _num(repl, 1)}
 
 
 def season_payload(managers: dict) -> dict:
@@ -1759,17 +1845,18 @@ function renderLuck(){
     html += `<p class="empty">Appears after the next update, once full daily rosters have been downloaded.</p>`;
   } else {
     const max = Math.max(...I.teams.map(t => t.season || 0), 1);
-    html += `<p class="lede">Every game a team's player missed while his NBA team played, counted only if he was one of that fantasy team's 10 best players that day (so he'd normally have started), and valued at his average this season. It includes every absence (injury, illness, rest), from ${fmt(I.days)} finished days.</p>
+    html += `<p class="lede">Every game a team's player missed while his NBA team played, counted only if he'd normally have started: one of that fantasy team's 10 best players by average that day, or a player they started on at least half the days he played for them. Each game counts his average this season (blended with last season's while he has played only a few games) minus ${fmt(I.replacement, 1)}, what a fill-in starter has scored on average this season, the same whether he sat on the bench, in the lineup or on IR. It includes every absence (injury, illness, rest), from ${fmt(I.days)} finished days. A player dropped while out (he missed his NBA team's next game) stays counted against the team that dropped him until he plays again or another team picks him up, so season-ending injuries keep counting; those players are marked *.</p>
     <div class="tablewrap"><table class="num"><thead><tr><th scope="col" class="l">Team</th><th scope="col">This week</th><th scope="col">Season</th><th scope="col" class="l opt"></th><th scope="col" class="opt">Games missed</th><th scope="col" class="l opt">Cost them most</th></tr></thead><tbody>${
       I.teams.map(t => `<tr class="${t.team === mine ? 'mine' : ''}"><td class="l">${who(t.manager, t.team)}${t.players[0] ? `<span class="sub only-sm">Most: ${esc(t.players[0].name)} ${fmt(t.players[0].lost)}</span>` : ''}</td>
         <td>${fmt(t.week)}<span class="sub">${t.weekGames} game${t.weekGames === 1 ? '' : 's'}</span></td><td class="big">${fmt(t.season)}<span class="sub only-sm">${fmt(t.games)} games</span></td>
         <td class="l opt"><div class="bar"><i style="width:${(t.season || 0) / max * 100}%;background:var(--bad)"></i></div></td>
         <td class="opt">${fmt(t.games)}</td>
-        <td class="l wrapcell opt">${t.players.slice(0, 3).map(p => `${esc(p.name)} <span class="muted">${fmt(p.lost)} (${p.games})</span>`).join('<br>') || '<span class="muted">None</span>'}</td></tr>`).join('')
+        <td class="l wrapcell opt">${t.players.slice(0, 3).map(p => `${esc(p.name)}${p.dropped ? '*' : ''} <span class="muted">${fmt(p.lost)} (${p.games})</span>`).join('<br>') || '<span class="muted">None</span>'}</td></tr>`).join('')
     }</tbody></table></div>
     <h3 class="subhead">Costliest absences this season</h3>
-    <div class="tablewrap"><table class="num tight"><thead><tr><th scope="col" class="rank">#</th><th scope="col" class="l">Player</th><th scope="col">Points lost</th><th scope="col">Games</th><th scope="col" class="opt">Average</th></tr></thead><tbody>${
-      I.players.map((p, i) => `<tr><td class="rank">${i + 1}</td><td class="l">${esc(p.name)}<span class="sub">${esc(p.team)}</span></td><td class="big">${fmt(p.lost)}</td><td>${p.games}</td><td class="opt">${fmt(p.avg, 1)}</td></tr>`).join('')
+    <p class="lede">Pure points lost: his average per game times the games he missed, with no replacement taken off.</p>
+    <div class="tablewrap"><table class="num tight"><thead><tr><th scope="col" class="rank">#</th><th scope="col" class="l">Player</th><th scope="col">Points lost</th><th scope="col">Games</th><th scope="col" class="opt">His average</th></tr></thead><tbody>${
+      I.players.map((p, i) => `<tr><td class="rank">${i + 1}</td><td class="l">${esc(p.name)}<span class="sub">${esc(p.team)}${p.dropped ? ' · includes games after he was dropped while out' : ''}</span></td><td class="big">${fmt(p.lost)}</td><td>${p.games}</td><td class="opt">${fmt(p.avg, 1)}</td></tr>`).join('')
     }</tbody></table></div>`;
   }
 
@@ -1905,28 +1992,33 @@ function renderRosters(){
 }
 
 const who = (team, manager) => manager ? `${esc(manager)}<span class="sub">${esc(team)}</span>` : esc(team);
-let pppSort = {key:'season', dir:-1};
+let pppSort = {key:'season', dir:-1}, pppRel = false;
 function renderStats(){
   const S = D.stats || {};
   if (!(S.ppp || []).length) return `<h2>PPP and records</h2><p class="empty">Season stats appear after the ESPN download has collected finished days.</p>`;
+  const R = pppRel ? 'Rel' : '';           // Relative PPP columns end in "Rel"
   const rows = [...S.ppp].sort((a,b) => {
-    const k = pppSort.key;
+    const k = pppSort.key === 'name' ? 'name' : pppSort.key + R;
     if (k === 'name') return pppSort.dir * (a.manager || a.team).localeCompare(b.manager || b.team) * -1;
     return pppSort.dir * (((a[k] ?? -1) - (b[k] ?? -1)));
   });
   const th = (k, label) => `<th scope="col" class="sort${k==='name'?' l':''}" data-sort="${k}" tabindex="0"
       aria-sort="${pppSort.key===k ? (pppSort.dir < 0 ? 'descending' : 'ascending') : 'none'}">${label}</th>`;
   const best = k => Math.max(...S.ppp.map(r => r[k] ?? -Infinity));
-  const cell = (v, n, k) => `<td class="${v !== null && v === best(k) ? 'big' : ''}">${fmt(v,1)}<span class="sub opt">${n} starts</span></td>`;
+  const base = S.pppBase || 35;
+  const relCls = v => v === null || v === undefined ? '' : v >= base * 1.03 ? 'wl-w' : v <= base * 0.97 ? 'wl-l' : '';
+  const cell = (v, n, k) => `<td class="${v !== null && v === best(k) ? 'big' : ''}${pppRel ? ' ' + relCls(v) : ''}">${fmt(v, 1)}<span class="sub opt">${n} starts</span></td>`;
   const preWeek = S.ppp.every(r => !r.weekStarts) && S.ppp.some(r => r.lastWeekStarts);
   const wk = preWeek ? 'lastWeek' : 'week';
   let html = `<h2>Points per player</h2>
     <p class="lede">Fantasy points divided by games played by players in the active lineup, from ESPN's actual scores. ${preWeek ? '' : '"Last 3 weeks" includes this week so far.'}${preWeek ? " This week's games haven't started yet, so the first column shows last week and \"Last 3 weeks\" is the three weeks before this one." : ''}</p>
+    <div class="seg" role="group" aria-label="Measure">${[[false,'PPP'],[true,'Relative PPP']].map(([v,l]) => `<button type="button" data-rel="${v}" aria-pressed="${v === pppRel}">${l}</button>`).join('')}</div>
+    ${pppRel ? `<p class="lede">Relative PPP puts every team on the same footing by scaling against the whole league's PPP in the same weeks, so that <b>league average is always ${fmt(base, 1)}</b>: a team 10% better than the league shows ${fmt(base * 1.1, 1)}, 10% worse ${fmt(base * 0.9, 1)}. Over several weeks, each week is weighted by that team's starts, so a low-scoring week for everyone doesn't count against anyone.</p>` : ''}
     <div class="tablewrap"><table class="num tight" id="ppp-table"><thead><tr>${th('name','Manager')}${th(wk, preWeek ? 'Last week' : 'This week')}${th('last3','Last 3 weeks')}${th('season','Season')}</tr></thead><tbody>${
       rows.map(r => `<tr class="${r.team===mine?'mine':''}"><td class="l wrapcell">${who(r.team, r.manager)}</td>
-        ${cell(r[wk], r[wk + 'Starts'], wk)}${cell(r.last3, r.last3Starts, 'last3')}${cell(r.season, r.seasonStarts, 'season')}</tr>`).join('')
+        ${cell(r[wk + R], r[wk + 'Starts'], wk + R)}${cell(r['last3' + R], r.last3Starts, 'last3' + R)}${cell(r['season' + R], r.seasonStarts, 'season' + R)}</tr>`).join('')
     }</tbody></table></div>
-    <p class="note">The best value in each column is in bold. Click a column heading to sort.</p>`;
+    <p class="note">The best value in each column is in bold${pppRel ? '; green is 3% or more above average, red 3% or more below' : ''}. Click a column heading to sort.</p>`;
   const recs = S.records || [];
   html += `<h2 style="margin-top:28px">League records</h2>
     <p class="lede">From every finished day this season.${S.weeksDone ? '' : ' Weekly records start once the first full week is finished.'}</p>`;
@@ -1947,6 +2039,11 @@ function renderStats(){
   return html;
 }
 function bindStats(){
+  document.querySelectorAll('#panel-stats .seg button[data-rel]').forEach(b => b.addEventListener('click', () => {
+    pppRel = b.dataset.rel === 'true';
+    document.getElementById('panel-stats').innerHTML = renderStats();
+    bindStats();
+  }));
   document.querySelectorAll('#ppp-table th.sort').forEach(h => {
     const go = () => {
       const k = h.dataset.sort;
