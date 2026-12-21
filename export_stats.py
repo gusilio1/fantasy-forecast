@@ -54,8 +54,9 @@ FILES = [
     (P + "team_day_projections.csv", "forecast_team_days.csv", "Each team's projected points for each remaining day."),
     (P + "free_agents.csv", "free_agents.csv", "Free agents with projected points for the rest of the week."),
     (P + "pickup_advice.csv", "pickup_advice.csv", "Suggested adds and drops for each team."),
-    ("season_forecast.csv", "season_forecast.csv", "Season simulation: each team's projected wins, playoff/bye/final/title chances."),
+    ("season_forecast.csv", "season_forecast.csv", "Season simulation: each team's projected wins, playoff/bye/final/title chances, and last_place_prob (\"cage chance\" on the site)."),
     ("season_weeks.csv", "season_weeks.csv", "Season simulation: each future week's projected score and win chance per team."),
+    ("season_meta.json", "season_meta.json", "Season simulation settings: playoff teams, byes, weeks left, number of simulations."),
 ]
 
 README = """# League stats for questions
@@ -67,6 +68,9 @@ Scoring: FP = PTS + REB + 2*AST + 4*STL + 4*BLK - 2*TO + 2*FGM - FGA + 3PM.
 (2023-24 also had +2 per free throw made and -1 per attempt.)
 Lineup: PG, SG, SF, PF, C, G, F, UTIL x3 (slot ids 0,1,2,3,4,5,6,11; 12 bench, 13 IR).
 A "start" is a player in an active slot who played. PPP = points / starts.
+Relative PPP = 35 x a team's points / sum over weeks of (its starts that week x the whole
+league's PPP that week); 35 = league average (RELATIVE_PPP_BASE in build_dashboard.py), so
+seasons and weeks compare fairly.
 
 Dates: league files use US Eastern dates. NBA box scores use UTC dates, so most evening games
 appear one day later there; match a game to a league day by player points, not by date.

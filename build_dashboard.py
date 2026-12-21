@@ -1231,7 +1231,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt = (v, d=0) => (v === null || v === undefined || Number.isNaN(v)) ? '–'
   : Number(v).toLocaleString('en-AU', {minimumFractionDigits:d, maximumFractionDigits:d});
-const pct = v => (v === null || v === undefined) ? '–' : v >= .995 ? '>99%' : v < .005 ? '<1%' : Math.round(v*100) + '%';
+const pct = v => (v === null || v === undefined) ? '–' : v >= .9995 ? '>99.9%' : v < .0005 ? '<0.1%' : (v*100).toFixed(1) + '%';
 // Before a team's first game of the week, show last week's PPP instead of nothing.
 const pppNow = t => (t && t.startsToDate > 0) ? {v: t.pppToDate, last: false}
                                               : {v: t ? t.pppLastWeek : null, last: !!(t && t.pppLastWeek !== null && t.pppLastWeek !== undefined)};
@@ -1716,20 +1716,21 @@ function renderSeason(){
   const prec = t => `${fmt(t.pw,1)}-${fmt(t.pl,1)}${t.pt >= .05 ? '-' + fmt(t.pt,1) : ''}`;
   let html = `<h2>Season forecast</h2>
     <p class="lede">The rest of the regular season played out ${fmt(M.sims)} times: this week from the full simulation, then ${M.weeks_left_after_this} more week${M.weeks_left_after_this === 1 ? '' : 's'} from a simpler weekly model. The top ${P} make the playoffs${byes ? `, and the top ${byes} get a first-round bye` : ''}. Ties in the standings go to ${tb}.</p>
-    <div class="tablewrap"><table class="num tight"><thead><tr><th scope="col" class="rank">#</th><th scope="col" class="l">Team</th>
-      <th scope="col" class="opt">Record</th><th scope="col">Projected</th><th scope="col">Playoffs</th>${byes ? '<th scope="col" class="opt">Bye</th>' : ''}
-      <th scope="col" class="opt">Final</th><th scope="col">Title</th><th scope="col" class="opt">Avg finish</th>
+    <div class="tablewrap"><table class="num tight"><thead><tr><th scope="col" class="rank opt">#</th><th scope="col" class="l">Team</th>
+      <th scope="col" class="opt">Record</th><th scope="col" class="opt">Projected</th><th scope="col">Playoffs</th>${byes ? '<th scope="col" class="opt">Bye</th>' : ''}
+      <th scope="col" class="opt">Final</th><th scope="col">Title</th><th scope="col">Cage chance</th><th scope="col" class="opt">Avg finish</th>
       <th scope="col" class="l opt">Finishing position</th></tr></thead><tbody>${
-      T.map((t,i) => `<tr class="${t.name===mine?'mine':''}"><td class="rank">${i+1}</td>
-        <td class="l wrapcell">${who(t.name, t.manager)}</td>
+      T.map((t,i) => `<tr class="${t.name===mine?'mine':''}"><td class="rank opt">${i+1}</td>
+        <td class="l wrapcell">${who(t.name, t.manager)}<span class="sub only-sm">${rec(t)}, projected ${prec(t)}</span></td>
         <td class="opt">${rec(t)}<span class="sub">${fmt(t.pf)} PF</span></td>
-        <td>${prec(t)}<span class="sub opt">${fmt(t.wlo)} to ${fmt(t.whi)} wins</span></td>
+        <td class="opt">${prec(t)}<span class="sub opt">${fmt(t.wlo)} to ${fmt(t.whi)} wins</span></td>
         <td class="big">${pct(t.playoff)}</td>${byes ? `<td class="opt">${pct(t.bye)}</td>` : ''}
-        <td class="opt">${pct(t.final)}</td><td class="big">${pct(t.title)}</td><td class="opt">${ordinal(t.finish)}</td>
+        <td class="opt">${pct(t.final)}</td><td class="big">${pct(t.title)}</td>
+        <td class="${(t.last || 0) >= 0.1 ? 'wl-l' : ''}">${pct(t.last)}</td><td class="opt">${ordinal(t.finish)}</td>
         <td class="l opt"><div class="seeds" role="img" aria-label="${esc(t.name)} finishing-position chances: ${t.seeds.map((p,k) => `${ordinal(k+1)} ${pct(p)}`).join(', ')}">${
           t.seeds.map((p,k) => `<i class="${k === P ? 'cut' : ''}" style="opacity:${Math.max(0.06, Math.min(1, (p||0)*2.5)).toFixed(2)}" title="${ordinal(k+1)}: ${pct(p)}"></i>`).join('')}</div></td></tr>`).join('')
     }</tbody></table></div>
-    <p class="note">Projected record includes this week. The finishing-position strip is darker where a finish is more likely; the gap marks the playoff line. Playoff rounds are played out the same way, using each team's projected scores for the playoff weeks.</p>`;
+    <p class="note">Projected record includes this week. <b>Cage chance</b> is the chance of finishing last in the regular season. The finishing-position strip is darker where a finish is more likely; the gap marks the playoff line. Playoff rounds are played out the same way, using each team's projected scores for the playoff weeks.</p>`;
   const name = mine || T[0].name, wk = (S.weeks || {})[name] || [];
   html += `<h2 class="subhead">${esc(name)}: the weeks ahead</h2>`;
   if (!mine) html += `<p class="lede">Choose your team at the top of the page to see its schedule here.</p>`;
@@ -1908,9 +1909,9 @@ function renderCheck(){
   const P = C.players;
   const cards = [];
   if (mon) {
-    cards.push({lab:`Favourite won (forecast on ${day(mon.day)})`, val: mon.favourite_won === null ? '–' : Math.round(mon.favourite_won*100) + '%', who:`${mon.team_weeks/2|0} matchups checked`});
+    cards.push({lab:`Favourite won (forecast on ${day(mon.day)})`, val: mon.favourite_won === null ? '–' : pct(mon.favourite_won), who:`${mon.team_weeks/2|0} matchups checked`});
     cards.push({lab:`Average miss on weekly totals (${day(mon.day)})`, val: fmt(mon.mean_abs_error), small:'pts', who: mon.mean_error > 0 ? `Actual scores ran ${fmt(mon.mean_error)} above the forecast on average` : `Actual scores ran ${fmt(-mon.mean_error)} below the forecast on average`});
-    cards.push({lab:'80% ranges that held the result', val: Math.round(mon.in_80_range*100) + '%', who:'Should be close to 80%'});
+    cards.push({lab:'80% ranges that held the result', val: pct(mon.in_80_range), who:'Should be close to 80%'});
   }
   if (P && P.ours) cards.push({lab:'Average miss per player game', val: fmt(P.ours.mae,1), small:'pts', who: P.espn && P.espn.mae !== null ? `ESPN's projection: ${fmt(P.espn.mae,1)}` : `${fmt(P.games)} games checked`});
   if (cards.length) html += `<div class="records">${cards.map(c => `<div class="rec"><div class="lab">${esc(c.lab)}</div>
@@ -1921,8 +1922,8 @@ function renderCheck(){
     <div class="tablewrap"><table class="num"><thead><tr><th scope="col" class="l">Forecast made</th><th scope="col">Favourite won</th>
       <th scope="col">Brier score</th><th scope="col">Average miss</th><th scope="col" class="opt">Actual minus forecast</th><th scope="col">In 80% range</th></tr></thead><tbody>${
       byDay.map(r => `<tr><td class="l">${esc(day(r.day))}<span class="sub">${r.team_weeks} team-weeks</span></td>
-        <td>${r.favourite_won === null ? '–' : Math.round(r.favourite_won*100) + '%'}</td><td>${fmt(r.brier,3)}</td>
-        <td>${fmt(r.mean_abs_error)}</td><td class="opt">${signed(r.mean_error,0)}</td><td>${Math.round(r.in_80_range*100)}%</td></tr>`).join('')
+        <td>${r.favourite_won === null ? '–' : pct(r.favourite_won)}</td><td>${fmt(r.brier,3)}</td>
+        <td>${fmt(r.mean_abs_error)}</td><td class="opt">${signed(r.mean_error,0)}</td><td>${pct(r.in_80_range)}</td></tr>`).join('')
     }</tbody></table></div>`;
 
   if ((C.reliability || []).length) html += `<h2 class="subhead">Do the win chances mean what they say?</h2>
