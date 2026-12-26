@@ -1,0 +1,32 @@
+{
+  "generated_utc": "2026-12-26T13:11:44.938985+00:00",
+  "sims": 2000,
+  "week_start": "2026-12-21",
+  "finished_days": [
+    "Mon",
+    "Tue",
+    "Wed",
+    "Thu",
+    "Fri"
+  ],
+  "simulated_days": [
+    "Sat",
+    "Sun"
+  ],
+  "matchup_period": 10,
+  "espn_fetched_utc": "2026-12-26 13:09:55",
+  "my_team": "Gustavo Giants",
+  "matchup_context": true,
+  "pickups": true,
+  "pickups_in_forecast": false,
+  "next_day": "Sat",
+  "week_dates": {
+    "Mon": "2026-12-21",
+    "Tue": "2026-12-22",
+    "Wed": "2026-12-23",
+    "Thu": "2026-12-24",
+    "Fri": "2026-12-25",
+    "Sat": "2026-12-26",
+    "Sun": "2026-12-27"
+  }
+}

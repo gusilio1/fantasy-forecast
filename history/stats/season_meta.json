@@ -1,0 +1,21 @@
+{
+ "status": "ok",
+ "generated_utc": "2026-12-26T13:11:46.021532+00:00",
+ "sims": 10000,
+ "teams": 12,
+ "regular_season_weeks": 18,
+ "current_matchup_period": 10,
+ "weeks_left_after_this": 8,
+ "playoff_teams": 6,
+ "byes": 2,
+ "playoff_round_length": 1,
+ "tiebreak": "h2h",
+ "espn_seeding_rule": "H2H_RECORD",
+ "anchor": 0.9592935924144136,
+ "anchor_this_run": null,
+ "week_cv": 0.0708462935811781,
+ "season_spread": 1.4,
+ "healthy_play_rate": 0.94,
+ "regular_season_end": "2027-02-21",
+ "this_week_from_simulator": true
+}
