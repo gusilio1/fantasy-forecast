@@ -844,14 +844,40 @@ def load_payload() -> dict:
     pickup_effect = {names_by_id.get(_str(int(float(r["fantasy_team_id"]))), ""): float(r["pickup_effect"])
                      for _, r in eff.iterrows()} if len(eff) else {}
 
-    team_rows = [{
-        "pickups": _num(pickup_effect.get(_str(r["fantasy_team"]))),
-        "name": _str(r["fantasy_team"]),
-        "final": _num(r["mean"], 0), "p10": _num(r["p10"], 0), "p90": _num(r["p90"], 0),
-        "toDate": _num(r.get("actual_to_date", 0.0)),
-        "startsToDate": _num(r.get("starts_to_date"), 0), "pppToDate": _num(r.get("ppp_to_date")),
-        "startsRest": _num(r.get("starts_rest_mean"), 1), "pppRest": _num(r.get("ppp_rest_of_week")),
-    } for _, r in teams.iterrows()]
+    # Today's games that are already over count as "so far", not "rest of week".
+    done_today = defaultdict(lambda: [0.0, 0])
+    tf = _read(os.path.join(BASE, "today_finals.csv"))
+    sim_days, all_days = meta.get("simulated_days") or [], list(meta.get("week_dates") or {})
+    first_sim = all_days.index(sim_days[0]) if sim_days and sim_days[0] in all_days else None
+    if len(tf) and first_sim is not None and int(tf["day_index"].iloc[0]) == first_sim:
+        for _, r in tf.iterrows():
+            if str(r["active"]).lower() in ("true", "1") and str(r["played"]).lower() in ("true", "1"):
+                d = done_today[_str(int(float(r["fantasy_team_id"])))]
+                d[0] += float(r["points"])
+                d[1] += 1
+
+    def team_row(r):
+        tid = _str(int(float(r["fantasy_team_id"]))) if "fantasy_team_id" in r and pd.notna(r["fantasy_team_id"]) else ""
+        pts_today, starts_today = done_today.get(tid, (0.0, 0))
+        to_date = float(r.get("actual_to_date") or 0.0) + pts_today
+        st_prev = r.get("starts_to_date")
+        st_date = (float(st_prev) + starts_today) if pd.notna(st_prev) else None
+        st_rest, ppp_rest = r.get("starts_rest_mean"), r.get("ppp_rest_of_week")
+        if starts_today and pd.notna(st_rest) and pd.notna(ppp_rest):
+            rest_pts = float(st_rest) * float(ppp_rest) - pts_today
+            st_rest = max(float(st_rest) - starts_today, 0.0)
+            ppp_rest = rest_pts / st_rest if st_rest > 0 else None
+        return {
+            "pickups": _num(pickup_effect.get(_str(r["fantasy_team"]))),
+            "name": _str(r["fantasy_team"]),
+            "final": _num(r["mean"], 0), "p10": _num(r["p10"], 0), "p90": _num(r["p90"], 0),
+            "toDate": _num(to_date),
+            "startsToDate": _num(st_date, 0),
+            "pppToDate": _num(to_date / st_date) if st_date else _num(r.get("ppp_to_date")),
+            "startsRest": _num(st_rest, 1), "pppRest": _num(ppp_rest),
+        }
+
+    team_rows = [team_row(r) for _, r in teams.iterrows()]
 
     matchups = [{
         "a": _str(r["team"]), "b": _str(r["opponent"]),
