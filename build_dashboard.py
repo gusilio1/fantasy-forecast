@@ -649,6 +649,7 @@ def daily_payload(teams: pd.DataFrame, tdays: pd.DataFrame, pdays: pd.DataFrame,
             fantasy_team=lambda f: f["fantasy_team"].astype(str).str.strip())
         playing = ros.groupby(["fantasy_team", "day"])["play_prob"].sum().to_dict()
 
+    fin_today = today_final_points(pdays)
     out = {}
     for _, r in teams.iterrows():
         tid, name = _str(int(float(r["fantasy_team_id"]))), _str(r["fantasy_team"])
@@ -676,10 +677,13 @@ def daily_payload(teams: pd.DataFrame, tdays: pd.DataFrame, pdays: pd.DataFrame,
         fin_sum = sum(p for p, k in zip(pts, kind) if k == "final")
         if fin_sum > 0 and abs(fin_sum - to_date) > 0.5:
             pts = [p * to_date / fin_sum if k == "final" else p for p, k in zip(pts, kind)]
-        raw_rest = sum(p for p, k in zip(pts, kind) if k == "proj")
-        want_rest = mean - to_date
+        # Points from today's games that are already over are actual: never rescaled.
+        fixed = [fin_today.get((name, d), 0.0) if k == "proj" else 0.0 for d, k in zip(days, kind)]
+        raw_rest = sum(p - f for p, k, f in zip(pts, kind, fixed) if k == "proj")
+        want_rest = mean - to_date - sum(fixed)
         if raw_rest > 0 and want_rest > 0:
-            pts = [p * want_rest / raw_rest if k == "proj" else p for p, k in zip(pts, kind)]
+            pts = [f + (p - f) * want_rest / raw_rest if k == "proj" else p
+                   for p, k, f in zip(pts, kind, fixed)]
         cum, lo, hi, run = [], [], [], 0.0
         rest_total = sum(p for p, k in zip(pts, kind) if k == "proj")
         run_rest = 0.0
@@ -694,6 +698,18 @@ def daily_payload(teams: pd.DataFrame, tdays: pd.DataFrame, pdays: pd.DataFrame,
         out[name] = {"pts": [round(p, 1) for p in pts], "cum": cum, "lo": lo, "hi": hi, "players": players}
     return {"days": days, "dates": [week_dates[d] for d in days],
             "final": [d in finished for d in days], "teams": out}
+
+
+def today_final_points(pdays: pd.DataFrame) -> dict:
+    """{(team name, day): actual points already scored today by its starters whose games are over}."""
+    if pdays is None or not len(pdays) or "final_actual" not in pdays.columns:
+        return {}
+    f = pdays[(pdays["fantasy_status"] == "ROSTERED")
+              & pdays["final_actual"].astype(str).str.upper().isin(["TRUE", "1"])]
+    if not len(f):
+        return {}
+    return (f.assign(fantasy_team=f["fantasy_team"].astype(str).str.strip())
+            .groupby(["fantasy_team", "day"])["expected_fp_active"].sum().to_dict())
 
 
 ESPN_SLOT = {0: "PG", 1: "SG", 2: "SF", 3: "PF", 4: "C", 5: "G", 6: "F", 11: "UTIL", 12: "BE", 13: "IR"}
@@ -718,12 +734,24 @@ def matchup_view_payload(players: pd.DataFrame, pdays: pd.DataFrame, tdays: pd.D
 
     # Scale per team: the simulation's raw rest-of-week -> the projected final (learned corrections).
     scale = {}
+    fin_team = defaultdict(float)
+    for (n, _d), v in today_final_points(pdays).items():
+        fin_team[n] += v
     if len(tdays):
         raw = tdays.groupby(tdays["fantasy_team"].astype(str).str.strip())["expected_fp"].sum()
         for _, r in teams.iterrows():
             n = _str(r["fantasy_team"])
-            want = float(r["mean"]) - float(r.get("actual_to_date") or 0.0)
-            scale[n] = want / raw[n] if n in raw.index and raw[n] > 0 and want > 0 else 1.0
+            want = float(r["mean"]) - float(r.get("actual_to_date") or 0.0) - fin_team[n]
+            rest = raw[n] - fin_team[n] if n in raw.index else 0.0
+            scale[n] = want / rest if rest > 0 and want > 0 else 1.0
+    # Today's finished games: ESPN's actual points and slot (fetch_espn_matchups.py).
+    fin_rows = {}
+    tf = _read(os.path.join(BASE, "today_finals.csv"))
+    if len(tf):
+        for _, r in tf.iterrows():
+            slot_id = int(float(r["lineup_slot_id"])) if pd.notna(r["lineup_slot_id"]) else None
+            fin_rows[_str(r["player_id"])] = (float(r["points"]), str(r["played"]).lower() in ("true", "1"),
+                                              ESPN_SLOT.get(slot_id, "UTIL"))
 
     out = {n: {} for n in tname.values()}
 
@@ -755,6 +783,14 @@ def matchup_view_payload(players: pd.DataFrame, pdays: pd.DataFrame, tdays: pd.D
             if not e["pos"]:
                 e["pos"] = _str(r.get("eligible_positions"))
             k = scale.get(team, 1.0)
+            pid = _str(r["player_id"])
+            if str(r.get("final_actual", "")).upper() in ("TRUE", "1"):
+                pts, played, sl = fin_rows.get(pid, (float(r["fp_if_plays"]), True, ""))
+                on = float(r.get("start_prob") or 0) > 0.5 if has_start else sl not in ("BE", "IR")
+                e["d"][days.index(d)] = {"f": 1, "a": round(pts), "pl": played, "sl": sl or ("UTIL" if on else "BE"),
+                                         "e": round(pts) if on else 0.0, "s": 1.0 if on else 0.0, "p": 1.0,
+                                         "o": _str(r.get("opponent"))}
+                continue
             active = float(r["expected_fp_active"]) if has_start else None
             e["d"][days.index(d)] = {
                 "e": _num(active * k if active is not None else None, 1),     # counted for his team
@@ -778,7 +814,7 @@ def matchup_view_payload(players: pd.DataFrame, pdays: pd.DataFrame, tdays: pd.D
             e = entry(team, _str(r["player_id"]), _str(r["player_name"]))
             played = str(r["played"]).lower() in ("true", "1")
             slot_id = int(float(r["lineup_slot_id"])) if pd.notna(r["lineup_slot_id"]) else None
-            e["d"][days.index(d)] = {"a": _num(r["points"], 1) if played else 0.0, "pl": played,
+            e["d"][days.index(d)] = {"a": round(float(r["points"])) if played else 0, "pl": played,
                                      "sl": ESPN_SLOT.get(slot_id, "UTIL")}
     return {"days": days, "dates": [week_dates[d] for d in days], "final": [d in finished for d in days],
             "teams": {t: list(v.values()) for t, v in out.items()}}
@@ -1049,6 +1085,8 @@ h2{margin:0 0 4px;font-weight:700;font-stretch:110%;font-size:1.35rem;line-heigh
 .lu .fp{width:72px;text-align:right;font-weight:700;font-size:1.02rem}
 .lu .fp.l{text-align:left}
 .lu .fp small{display:block;font-size:.7rem;font-weight:600;color:var(--muted);white-space:nowrap}
+.lu .fp.pj{color:var(--muted);font-weight:600}
+.lu .fp.fin{color:var(--ink)} .lu .fp.fin small{color:var(--good)}
 .lu .pl{line-height:1.25}
 .lu .pl b{display:block;font-weight:600;font-size:.93rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lu .pl>span{color:var(--muted);font-size:.78rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
@@ -1366,8 +1404,15 @@ function mvLineup(V, team, k){
   } else {
     // Most-started players first; every player with a game who ever starts gets a slot while one
     // is free. Slots are matched (not first-come) so a flexible player moves over to make room.
+    // Players whose game today is over keep the slot they actually used on ESPN.
+    const lock = MV_SLOTS.map(() => false);
+    ps.filter(p => p.d[k] && p.d[k].f && p.d[k].sl && p.d[k].sl !== 'BE' && p.d[k].sl !== 'IR').forEach(p => {
+      const i = MV_SLOTS.findIndex((sl, j) => !start[j] && sl === p.d[k].sl);
+      const j = i >= 0 ? i : start.indexOf(null);
+      if (j >= 0) { start[j] = p; lock[j] = true; used.add(p.id); }
+    });
     const val = p => { const x = p.d[k]; return x ? (x.s ?? x.p ?? 0) * 1000 + (x.e ?? x.x ?? 0) : -1; };
-    const cand = ps.filter(p => p.slot !== 'IR' && p.d[k] && ((p.d[k].s ?? p.d[k].p ?? 0) > 0))
+    const cand = ps.filter(p => p.slot !== 'IR' && p.d[k] && !p.d[k].f && ((p.d[k].s ?? p.d[k].p ?? 0) > 0))
       .sort((a, b) => val(b) - val(a));
     const fits = p => { const pos = mvPos(p); return MV_SLOTS.map(sl => pos.length ? pos.some(q => MV_OK[sl].includes(q)) : sl === 'UTIL'); };
     const place = (p, seen) => {
@@ -1379,7 +1424,7 @@ function mvLineup(V, team, k){
       }
       return false;
     };
-    for (const p of cand) if (place(p, MV_SLOTS.map(() => false))) used.add(p.id);
+    for (const p of cand) if (place(p, lock.slice())) used.add(p.id);
   }
   const bench = ps.filter(p => !used.has(p.id) && !ir.includes(p) && (p.slot !== '' || p.d[k]))
     .sort((a, b) => ((b.d[k] && (b.d[k].e ?? b.d[k].a)) || 0) - ((a.d[k] && (a.d[k].e ?? a.d[k].a)) || 0));
@@ -1390,7 +1435,7 @@ function mvDayTotal(V, team, k){ return (V.teams[team] || []).reduce((t, p) => t
 function mvPlayer(p, k, V, right){
   const st = /^OUT|^O$/i.test(p.status) ? '<span class="chip o">O</span>' : /DAY|DTD|QUESTION|DOUBT/i.test(p.status) ? '<span class="chip d">DTD</span>' : '';
   const x = p.d[k];
-  const where = V.final[k] ? (x ? (x.pl ? 'played' : 'did not play') : 'no game or bench')
+  const where = (V.final[k] || (x && x.f)) ? (x ? (x.pl ? (x.o ? `final v ${x.o}` : 'played') : 'did not play') : 'no game or bench')
     : (x ? (x.o ? `v ${x.o}` : 'game') : 'no game');
   const sub = [p.nba, mvPos(p).join(', '), where].filter(Boolean).join(' · ');
   return `<div class="pl"><b>${right ? st : ''}${esc(p.name)}${right ? '' : st}</b><span>${esc(sub)}</span></div>`;
@@ -1399,10 +1444,10 @@ function mvFp(p, k, V, cls){
   const x = p && p.d[k];
   if (!p) return `<td class="fp ${cls}"></td>`;
   if (!x) return `<td class="fp ${cls}"><span style="color:var(--muted)">–</span></td>`;
-  if (V.final[k]) return `<td class="fp ${cls}">${fmt(x.a, 0)}<small>${x.pl ? 'final' : 'DNP'}</small></td>`;
+  if (V.final[k] || x.f) return `<td class="fp fin ${cls}">${fmt(x.a, 0)}<small>${x.pl ? 'final' : 'DNP'}</small></td>`;
   const v = x.e ?? x.x, s = x.s, tip = `${fmt(x.i,1)} FP if he plays · ${pct(x.p)} to play${s !== null && s !== undefined ? ' · in your lineup ' + pct(s) : ''}`;
   const tag = x.p < 0.5 ? `${pct(x.p)} to play` : (s !== null && s !== undefined && s < 0.9) ? `${pct(s)} starts` : 'proj';
-  return `<td class="fp ${cls}" title="${esc(tip)}">${fmt(v, 1)}<small>${tag}</small></td>`;
+  return `<td class="fp pj ${cls}" title="${esc(tip)}">${fmt(v, 1)}<small>${tag}</small></td>`;
 }
 function renderMatchupView(){
   const V = mvState();

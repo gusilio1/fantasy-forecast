@@ -3771,10 +3771,16 @@ def main():
         b, sp = corr["bias"], corr["spread"]
         print(f"\nLearned corrections applied: level x{1 + b:.3f}, spread x{sp:.3f} "
               f"(from {corr['team_weeks']} evaluated team-weeks)")
+        # Points from today's games that are already over are actual: kept out of the correction.
+        fin_pts = defaultdict(float)
+        for _pid, _tid, _pts, _active in (today_finals or {}).get("rows", []):
+            if _active:
+                fin_pts[norm_id(_tid)] += _pts
         for tid in team_scores:
-            pts = team_scores[tid]
+            done_today = fin_pts.get(norm_id(tid), 0.0)
+            pts = team_scores[tid] - done_today
             m = float(np.mean(pts))
-            team_scores[tid] = np.maximum((m + sp * (pts - m)) * (1 + b), 0.0)
+            team_scores[tid] = np.maximum((m + sp * (pts - m)) * (1 + b), 0.0) + done_today
     else:
         print("\nLearned corrections: none applied" + (f" ({corr['reason']})" if corr.get("reason") else ""))
 
