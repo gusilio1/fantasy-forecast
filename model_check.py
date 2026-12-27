@@ -140,6 +140,8 @@ def record_snapshots(fm: pd.DataFrame, run_utc: str, corr_used: dict):
     pdays = read(os.path.join(BASE, "weekly_matchup_v1_8_player_day_projections.csv"))
     if date and not pdays.empty:
         p = pdays[(pdays["day"] == day) & (pdays["fp_if_plays"].fillna(0) > 0)].copy()
+        if "final_actual" in p.columns:     # game already over: actual points, not a projection
+            p = p[~p["final_actual"].astype(str).str.upper().isin(["TRUE", "1"])]
         pool = read(os.path.join(BASE, "player_pool.csv"))
         espn = {nid(a): b for a, b in zip(pool.get("player_id", []), pool.get("projected_fp_avg", []))}
         avg = {nid(a): b for a, b in zip(pool.get("player_id", []), pool.get("actual_fp_avg", []))}

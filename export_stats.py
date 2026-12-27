@@ -68,8 +68,8 @@ Scoring: FP = PTS + REB + 2*AST + 4*STL + 4*BLK - 2*TO + 2*FGM - FGA + 3PM.
 (2023-24 also had +2 per free throw made and -1 per attempt.)
 Lineup: PG, SG, SF, PF, C, G, F, UTIL x3 (slot ids 0,1,2,3,4,5,6,11; 12 bench, 13 IR).
 A "start" is a player in an active slot who played. PPP = points / starts.
-Relative PPP = 35 x a team's points / sum over weeks of (its starts that week x the whole
-league's PPP that week); 35 = league average (RELATIVE_PPP_BASE in build_dashboard.py), so
+PPP +/- = (a team's points - sum over weeks of (its starts that week x the whole league's
+PPP that week)) / its starts. 0 = league average, +2.0 = 2 points per start above it, so
 seasons and weeks compare fairly.
 
 Dates: league files use US Eastern dates. NBA box scores use UTC dates, so most evening games

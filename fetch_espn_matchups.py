@@ -72,6 +72,7 @@ LEAGUE_URL = (
 
 
 DAILY_ROSTERS_FILE = os.path.join(BASE_DIR, "league_daily_rosters.csv")
+TODAY_FINALS_FILE = os.path.join(BASE_DIR, "today_finals.csv")   # today's players whose NBA game is over
 # ESPN's NBA team ids (same table as fantasy_sim.py).
 NBA_TEAMS = {1: "ATL", 2: "BOS", 3: "NOP", 4: "CHI", 5: "CLE", 6: "DAL", 7: "DEN", 8: "DET", 9: "GSW", 10: "HOU",
              11: "IND", 12: "LAC", 13: "LAL", 14: "MIA", 15: "MIL", 16: "MIN", 17: "BKN", 18: "NYK", 19: "ORL",
@@ -131,6 +132,44 @@ def nba_day_finished(day) -> tuple[bool, int, int]:
         if st.get("completed") or st.get("name") in DONE_STATUSES:
             done += 1
     return (len(events) > 0 and done == len(events)), len(events), done
+
+
+def nba_final_games(day) -> tuple[set, set]:
+    """(ESPN game ids, NBA team abbreviations) of games on this US Eastern date that are over."""
+    _, data = _get_json(NBA_SCOREBOARD_URL, params={"dates": day.strftime("%Y%m%d")}, timeout=30)
+    games, teams = set(), set()
+    for ev in (data or {}).get("events") or []:
+        st = ((ev.get("status") or (ev.get("competitions") or [{}])[0].get("status") or {}).get("type") or {})
+        if not (st.get("completed") or st.get("name") in DONE_STATUSES):
+            continue
+        games.add(str(ev.get("id")))
+        for comp in ((ev.get("competitions") or [{}])[0].get("competitors") or []):
+            try:
+                teams.add(NBA_TEAMS.get(int((comp.get("team") or {}).get("id")), ""))
+            except (TypeError, ValueError):
+                pass
+    teams.discard("")
+    return games, teams
+
+
+def today_final_rows(current_sp, day_index, current_date, roster_source) -> list[dict]:
+    """
+    Every rostered player whose NBA game today is already over, with ESPN's points and his
+    lineup slot. The simulator counts these as actual and simulates only the games still to
+    finish (games in progress are simulated in full).
+    """
+    games, teams = nba_final_games(current_date)
+    if not games:
+        return []
+    rows = []
+    for r in parse_roster_rows(roster_source(current_sp), current_sp):
+        if r["nba_team"] not in teams:
+            continue
+        slot = r["lineup_slot_id"]
+        rows.append({**r, "day_index": day_index, "date": str(current_date),
+                     "active": slot is not None and int(slot) not in (12, 13),
+                     "final_game_ids": "|".join(sorted(games))})
+    return rows
 
 
 def download_roster_day(scoring_period: int) -> dict:
@@ -700,6 +739,26 @@ def main():
     names = manager_names(data)
     df["manager"] = df["fantasy_team_id"].map(lambda t: names.get(t, ""))
     save_schedule_and_settings(data)
+
+    # ---- today's finished games: actual points as soon as each game is over ----------
+    first_idx = int(df["first_sim_day_index"].iloc[0])
+    finals = []
+    if (first_idx < len(sps) and sps[first_idx] == current_sp == done_sp
+            and not os.environ.get("IGNORE_FINISHED_TODAY")):
+        try:
+            finals = today_final_rows(current_sp, first_idx, current_date, roster_source)
+        except Exception as exc:
+            print("WARNING: could not read today's finished games; today is fully simulated:", exc)
+            finals = []
+    fin = pd.DataFrame(finals, columns=["scoring_period", "fantasy_team_id", "player_id", "player_name",
+                                        "lineup_slot_id", "nba_team", "played", "points", "day_index",
+                                        "date", "active", "final_game_ids"])
+    fin.to_csv(TODAY_FINALS_FILE, index=False)
+    if len(fin):
+        act = fin[fin["active"] & fin["played"]]
+        n_games = len(str(fin["final_game_ids"].iloc[0]).split("|"))
+        print(f"Today's finished NBA games: {n_games}; {len(act)} fantasy starters already done "
+              f"({act['points'].sum():.1f} points), counted as actual.")
 
     df.to_csv(args.out, index=False)
 

@@ -166,6 +166,8 @@ SEED = 20261027
 
 # Live matchup file from fetch_espn_matchups.py (optional).
 MATCHUPS_FILE = os.path.join(BASE, "fantasy_matchups.csv")
+PENDING_MOVES_FILE = os.path.join(BASE, "pending_roster_moves.csv")
+TODAY_FINALS_FILE = os.path.join(BASE, "today_finals.csv")   # fetch_espn_matchups.py: games already over today   # fantasy_sim.py: tomorrow's adds/drops
 # None = take the first simulated day from fantasy_matchups.csv (or Monday if the
 # file is missing). Set 0-6 (0 = Monday) to override, e.g. if ESPN has not yet
 # rolled over to the next day after tonight's games finished.
@@ -536,7 +538,7 @@ def expected_fp_proxy(row: pd.Series) -> float:
     return 0.0
 
 
-def best_expected_lineup(candidates: pd.DataFrame, day: str | None = None):
+def best_expected_lineup(candidates: pd.DataFrame, day: str | None = None, blocked_mask: int = 0):
     """
     Exact DP lineup optimiser.
 
@@ -545,11 +547,14 @@ def best_expected_lineup(candidates: pd.DataFrame, day: str | None = None):
         2. among equally full lineups, maximize expected FP
 
     Never uses simulated fantasy points.
+    blocked_mask: lineup places already used today (bit i = ACTIVE_LINEUP_SLOTS[i]) by players
+    whose games are over.
     """
     if len(candidates) == 0:
         return [], [], 0.0
 
-    memo_key = (day, tuple(sorted(norm_id(p) for p in candidates["player_id"])), id(LINEUP_VALUES), len(LINEUP_VALUES))
+    memo_key = (day, tuple(sorted(norm_id(p) for p in candidates["player_id"])), id(LINEUP_VALUES), len(LINEUP_VALUES),
+                blocked_mask)
     hit = LINEUP_MEMO.get(memo_key)
     if hit is not None:
         return list(hit[0]), list(hit[1]), hit[2]
@@ -563,7 +568,7 @@ def best_expected_lineup(candidates: pd.DataFrame, day: str | None = None):
         ]
     c = c.sort_values("lineup_value", ascending=False).reset_index(drop=True)
 
-    dp = {0: (0.0, [])}
+    dp = {blocked_mask: (0.0, [])}
 
     # Same DP as before (same order, same tie-breaks), with the per-player values
     # looked up once instead of inside the inner loop.
@@ -1890,6 +1895,7 @@ def resolve_healthy_ir_players(
 def dynamic_daily_lineup(
     team_roster: pd.DataFrame,
     day: str,
+    blocked_mask: int = 0,
 ):
     """Choose today's lineup from the CURRENT simulated roster state."""
     candidates = team_roster[
@@ -1899,7 +1905,7 @@ def dynamic_daily_lineup(
         & team_roster.get("_sim_available", pd.Series(False, index=team_roster.index)).astype(bool)
     ].copy()
 
-    return best_expected_lineup(candidates, day)
+    return best_expected_lineup(candidates, day, blocked_mask)
 
 
 def _test_warning(msg):
@@ -2409,21 +2415,139 @@ def find_team_id(team_names: dict, wanted: str) -> str | None:
     return None
 
 
+def load_pending_moves(merged: pd.DataFrame, matchups: pd.DataFrame | None, start_day: int) -> list:
+    """
+    Adds and drops already made on ESPN that take effect on a later day (fantasy_sim.py reads
+    tomorrow's rosters). Returned in the pickup-move format, so they are played out from that day.
+    """
+    if not os.path.exists(PENDING_MOVES_FILE) or start_day >= 7:
+        return []
+    pm = pd.read_csv(PENDING_MOVES_FILE, dtype={"player_id": str})
+    if pm.empty:
+        return []
+    sps = []
+    if matchups is not None and "scoring_period_ids" in matchups.columns:
+        try:
+            sps = [int(x) for x in json.loads(str(matchups["scoring_period_ids"].iloc[0]))]
+        except (ValueError, TypeError):
+            sps = []
+    known = set(merged["player_id"].map(norm_id))
+    moves, skipped = [], []
+    for r in pm.to_dict("records"):
+        sp = int(r["scoring_period"])
+        if sps:
+            if sp not in sps:
+                continue                         # takes effect after this week
+            day_i = sps.index(sp)
+        else:                                    # no matchup file: fall back to the date
+            day_i = (pd.Timestamp(r["date"]) - WEEK_START).days
+            if not 0 <= day_i < 7:
+                continue
+        day = DAY_NAMES[max(day_i, start_day)]
+        pid = norm_id(r["player_id"])
+        if r["action"] == "ADD" and pid not in known:
+            skipped.append(str(r["player_name"]))
+            continue
+        moves.append({
+            "day": day, "fantasy_team_id": norm_id(r["fantasy_team_id"]), "fantasy_team": str(r["fantasy_team"]),
+            "add_player_id": pid if r["action"] == "ADD" else None,
+            "add_player": str(r["player_name"]) if r["action"] == "ADD" else None,
+            "drop_player_id": pid if r["action"] == "DROP" else None,
+            "drop_player": str(r["player_name"]) if r["action"] == "DROP" else None,
+            "pending": True,
+        })
+    if moves:
+        print()
+        print("PENDING ESPN ROSTER MOVES (counted in the forecast from the day they take effect)")
+        for mv in moves:
+            what = f"add {mv['add_player']}" if mv["add_player_id"] else f"drop {mv['drop_player']}"
+            print(f"  {mv['day']}: {mv['fantasy_team']} {what}")
+    if skipped:
+        print("WARNING: pending adds with no projection, left out:", ", ".join(skipped))
+    return moves
+
+
+def load_today_finals(start_day: int):
+    """
+    Players whose NBA game today is already over (fetch_espn_matchups.py). Their ESPN points
+    count as actual; their games are not simulated, and the lineup places their fantasy
+    starters used are not refilled. Games still in progress are simulated in full.
+    """
+    if start_day >= 7 or not os.path.exists(TODAY_FINALS_FILE):
+        return None
+    f = pd.read_csv(TODAY_FINALS_FILE, dtype={"player_id": str})
+    if f.empty or int(f["day_index"].iloc[0]) != start_day:
+        return None
+    f["player_id"] = f["player_id"].map(norm_id)
+    f["fantasy_team_id"] = f["fantasy_team_id"].map(norm_id)
+    truthy = lambda v: str(v).strip().upper() in {"TRUE", "1"}
+    f["active"] = f["active"].map(truthy)
+    f["played"] = f["played"].map(truthy)
+    blocked = {}
+    for tid, g in f[f["active"]].groupby("fantasy_team_id"):
+        mask = 0
+        for slot in g["lineup_slot_id"]:
+            for i, sid in enumerate(ACTIVE_LINEUP_SLOT_IDS):
+                if sid == int(slot) and not mask & (1 << i):
+                    mask |= 1 << i
+                    break
+        blocked[tid] = mask
+    done = f[f["played"]]
+    out = {
+        "day": DAY_NAMES[start_day],
+        "game_ids": set(str(f["final_game_ids"].iloc[0]).split("|")),
+        "pids": set(f["player_id"]),
+        "blocked": blocked,
+        "rows": [(r.player_id, r.fantasy_team_id, float(r.points), bool(r.active)) for r in done.itertuples()],
+    }
+    act = done[done["active"]]
+    print()
+    print(f"TODAY'S FINISHED GAMES ({out['day']}): {len(out['game_ids'])} over; "
+          f"{len(act)} fantasy starters done for {act['points'].sum():.1f} actual points. "
+          "The rest of today is simulated.")
+    return out
+
+
+def roster_after_moves(rostered: pd.DataFrame, merged: pd.DataFrame, moves: list) -> pd.DataFrame:
+    """Rosters once every move has happened (used for pickup advice)."""
+    if not moves:
+        return rostered
+    drops = {mv["drop_player_id"] for mv in moves if mv.get("drop_player_id")}
+    r = rostered[~rostered["player_id"].map(norm_id).isin(drops)]
+    by_pid = merged.set_index(merged["player_id"].map(norm_id))
+    adds = []
+    for mv in moves:
+        if mv.get("add_player_id"):
+            row = by_pid.loc[mv["add_player_id"]].copy()
+            row["fantasy_team_id"] = float(mv["fantasy_team_id"]) if str(mv["fantasy_team_id"]).isdigit() else mv["fantasy_team_id"]
+            row["fantasy_team"] = mv["fantasy_team"]
+            row["roster_status"] = "ROSTERED"
+            row["lineup_slot"] = "BENCH"
+            adds.append(row)
+    if adds:
+        r = pd.concat([r, pd.DataFrame(adds)], ignore_index=True)
+    return r
+
+
 def build_roster_template(rostered: pd.DataFrame, merged: pd.DataFrame, moves: list) -> pd.DataFrame:
     """Rostered players plus every planned add (not rostered until its add day)."""
     t = rostered.copy()
     t["_start_rostered"] = True
-    if not moves:
+    t["_pending"] = False
+    if not any(mv.get("add_player_id") for mv in moves):
         return t
     add_rows = []
     by_pid = merged.set_index(merged["player_id"].map(norm_id))
     for mv in moves:
+        if not mv.get("add_player_id"):
+            continue
         row = by_pid.loc[mv["add_player_id"]].copy()
         row["fantasy_team_id"] = float(mv["fantasy_team_id"]) if str(mv["fantasy_team_id"]).isdigit() else mv["fantasy_team_id"]
         row["fantasy_team"] = mv["fantasy_team"]
         row["roster_status"] = "ROSTERED"
         row["lineup_slot"] = "BENCH"
         row["_start_rostered"] = False
+        row["_pending"] = bool(mv.get("pending"))
         add_rows.append(row)
     adds = pd.DataFrame(add_rows).reset_index(drop=True)
     return pd.concat([t, adds], ignore_index=True)
@@ -2445,6 +2569,7 @@ def simulate_week(
     event_poss: dict | None = None,
     pickup_moves: list | None = None,
     roster_template: pd.DataFrame | None = None,
+    today_finals: dict | None = None,
 ):
     """Availability draws + Injury Rotation V3 Monte Carlo for the remaining days."""
     event_players = event_players or {}
@@ -2485,6 +2610,10 @@ def simulate_week(
         .sort_values(["date", "game_id"]).to_dict("records")
         for day in DAY_NAMES
     }
+    fin_day = today_finals["day"] if today_finals else None
+    if fin_day:      # games already over today are not simulated
+        events_by_day[fin_day] = [e for e in events_by_day[fin_day]
+                                  if str(e["game_id"]) not in today_finals["game_ids"]]
 
     # Status lookup for the entire NBA projection universe, not only fantasy rosters.
     status_by_pid = {}
@@ -2556,7 +2685,15 @@ def simulate_week(
     team_rows = {str(k): np.asarray(v, dtype=int)
                  for k, v in tmpl.groupby("fantasy_team_id", dropna=False).indices.items()}
     team_order = [str(k) for k in tmpl.groupby("fantasy_team_id", dropna=False).groups.keys()]
-    start_rostered_pids = set(R_pid[R_start])
+    R_pending = (tmpl["_pending"].fillna(False).astype(bool).to_numpy()
+                 if "_pending" in tmpl.columns else np.zeros(len(tmpl), bool))
+    start_rostered_pids = set(R_pid[R_start | R_pending])   # pending ESPN adds are real roster moves
+    fin_blocked, fin_rows = {}, []
+    if fin_day:
+        R_games[fin_day] = R_games[fin_day] & ~np.isin(R_pid, list(today_finals["pids"]))
+        key_of = {norm_id(k): k for k in team_scores}
+        fin_blocked = {key_of[t]: m for t, m in today_finals["blocked"].items() if t in key_of}
+        fin_rows = [(pid, key_of.get(tid), pts, active) for pid, tid, pts, active in today_finals["rows"]]
 
     def team_frame(rows, rost, on_ir, avail, ir_elig):
         f = tmpl.iloc[rows].copy()
@@ -2654,12 +2791,30 @@ def simulate_week(
                 ok = rost[rows] & ~on_ir[rows] & games_today[rows] & avail[rows]
                 eligible_ids = tuple(sorted(R_pid[rows][ok]))
                 cache_key = (team_id, day, eligible_ids)
+                blocked = fin_blocked.get(team_id, 0) if day == fin_day else 0
                 if cache_key not in lineup_cache:
-                    starters, _, _ = dynamic_daily_lineup(team_frame(rows, rost, on_ir, avail, ir_elig), day)
+                    starters, _, _ = dynamic_daily_lineup(team_frame(rows, rost, on_ir, avail, ir_elig), day,
+                                                          blocked_mask=blocked)
                     lineup_cache[cache_key] = tuple(norm_id(x["player_id"]) for x in starters)
 
                 for pid in lineup_cache[cache_key]:
                     starter_team_by_pid[pid] = team_id
+
+            # 2b. Games already over today: ESPN's actual points.
+            if day == fin_day:
+                for pid, tid, pts, active in fin_rows:
+                    day_fp_sum[(pid, day)] += pts
+                    day_played[(pid, day)] += 1
+                    if pid in id_to_team:
+                        player_game_fp[pid][sim_index] += pts
+                    if active and tid is not None:
+                        team_scores[tid][sim_index] += pts
+                        team_day_sum[(tid, day)] += pts
+                        team_day_roster_sum[(tid, day)] += pts
+                        team_starts[tid][sim_index] += 1
+                        day_active_fp[(pid, day)] += pts
+                        day_started[(pid, day)] += 1
+                        player_active_fp[pid][sim_index] += pts
 
             # --------------------------------------------------------------
             # 3. Draw NBA-wide availability for today's actual game players.
@@ -3093,12 +3248,18 @@ def next_game_day(event_schedule: pd.DataFrame, start_day: int):
     return None
 
 
-def write_daily_outputs(diag, team_proj, merged, rostered, moves, team_names_all, start_day, event_schedule):
+def write_daily_outputs(diag, team_proj, merged, rostered, moves, team_names_all, start_day, event_schedule,
+                        today_finals=None):
     """Per-player per-day, per-team per-day and free-agent projections for the dashboard."""
     n = diag["sims"]
     info = {norm_id(r["player_id"]): r for _, r in merged.iterrows()}
-    planned_by = {mv["add_player_id"]: mv["fantasy_team"] for mv in moves}
-    dropped_by = {mv["drop_player_id"]: mv["fantasy_team"] for mv in moves}
+    planned_by = {mv["add_player_id"]: mv["fantasy_team"] for mv in moves
+                  if mv.get("add_player_id") and not mv.get("pending")}
+    dropped_by = {mv["drop_player_id"]: mv["fantasy_team"] for mv in moves
+                  if mv.get("drop_player_id") and not mv.get("pending")}
+    # Adds already made on ESPN for a later day: shown on the new team (0 before they arrive).
+    pending_team = {mv["add_player_id"]: mv["fantasy_team"] for mv in moves
+                    if mv.get("add_player_id") and mv.get("pending")}
     nba_name = {norm_id(p.player_id): (p.name, team) for team, ps in team_proj.items() for p in ps}
     opp_by_team_day = {}
     for ev in event_schedule.to_dict("records"):
@@ -3109,11 +3270,14 @@ def write_daily_outputs(diag, team_proj, merged, rostered, moves, team_names_all
         nm, nba = nba_name.get(pid, (pid, ""))
         r = info.get(pid)
         status = str(r["roster_status"]) if r is not None else "NOT_IN_POOL"
+        team = str(r["fantasy_team"]) if r is not None and status == "ROSTERED" else ""
+        if pid in pending_team and status != "ROSTERED":
+            status, team = "ROSTERED", pending_team[pid]
         rows.append({
             "player_id": pid, "player_name": nm, "nba_team": nba, "day": day,
             "opponent": opp_by_team_day.get((nba, day), ""),
             "fantasy_status": status,
-            "fantasy_team": (str(r["fantasy_team"]) if r is not None and status == "ROSTERED" else ""),
+            "fantasy_team": team,
             "injury_status": (str(r["injury_status"]) if r is not None else ""),
             "eligible_positions": (str(r["eligible_positions"]) if r is not None else ""),
             "expected_fp": total / n,
@@ -3125,6 +3289,8 @@ def write_daily_outputs(diag, team_proj, merged, rostered, moves, team_names_all
             "expected_fp_active": diag.get("day_active_fp", {}).get((pid, day), 0.0) / n,
             "planned_add_by": planned_by.get(pid, ""),
             "planned_drop_by": dropped_by.get(pid, ""),
+            # His game today is already over: the numbers are ESPN's actual points, not a projection.
+            "final_actual": bool(today_finals and day == today_finals["day"] and pid in today_finals["pids"]),
         })
     pdays = pd.DataFrame(rows)
     if len(pdays):
@@ -3389,6 +3555,7 @@ def main():
                    "public_status": v.get("public_status")} for k, v in expected_returns.items()],
                  columns=["player_id", "return_date", "public_status"]).to_csv(output_path("expected_returns"), index=False)
     matchups, start_day, completed_points = load_matchups()
+    today_finals = load_today_finals(start_day)
     sim_start_date = WEEK_START + pd.Timedelta(days=min(start_day, 6))
     rotations, live_frame, rotation_model, live_diag = load_live_rotation_context(
         team_proj, all_nba_proj, merged, cutoff_day=sim_start_date)
@@ -3440,6 +3607,7 @@ def main():
             replacement_fpg=replacement_fpg, expected_returns=expected_returns, rotations=rotations,
             nba_status_by_pid=nba_status_by_pid, sims=PREPASS_SIMS, seed=SEED + 1,
             start_day_index=start_day, event_players=event_players, event_poss=event_poss,
+            today_finals=today_finals,
         )
     pre_diag = pre[7]
     print(f"Pre-pass done in {time.time() - t_pre:.0f}s.", flush=True)
@@ -3452,17 +3620,23 @@ def main():
     # ------------------------------------------------------------------
     team_names_all = {norm_id(t): str(g["fantasy_team"].iloc[0]) for t, g in rostered.groupby("fantasy_team_id")}
     my_id = find_team_id(team_names_all, MY_TEAM_NAME)
+    pending_moves = load_pending_moves(merged, matchups, start_day)
+    pending_ids = ({mv["add_player_id"] for mv in pending_moves if mv.get("add_player_id")}
+                   - set(rostered["player_id"].map(norm_id)))      # a traded player stays on his team until then
+    if pending_ids:      # already claimed: not free agents for advice or replacement level
+        merged.loc[merged["player_id"].map(norm_id).isin(pending_ids), "roster_status"] = "PENDING_ADD"
+    advice_rostered = roster_after_moves(rostered, merged, pending_moves)
     moves, advice = [], []
     if PICKUPS_ENABLED and start_day < 7:
         caps, left_caps, cap_notes = acquisition_caps(matchups, list(team_names_all))
         fpg_now = current_fpg_values(merged, exp_if_plays)
-        moves = plan_pickups(merged, rostered, exp_uncond, start_day, caps, replacement_fpg, fpg_now=fpg_now)
+        moves = plan_pickups(merged, advice_rostered, exp_uncond, start_day, caps, replacement_fpg, fpg_now=fpg_now)
         # Advice: each team's best moves with ALL its adds, others acting as usual.
         for tid in team_names_all:
             trial = dict(caps)
             trial[tid] = left_caps.get(tid, caps.get(tid, 0))
             advice += [dict(mv, adds_left=trial[tid]) for mv in
-                       plan_pickups(merged, rostered, exp_uncond, start_day, trial, replacement_fpg, fpg_now=fpg_now)
+                       plan_pickups(merged, advice_rostered, exp_uncond, start_day, trial, replacement_fpg, fpg_now=fpg_now)
                        if mv["fantasy_team_id"] == tid]
         print()
         print("=" * 100)
@@ -3493,7 +3667,7 @@ def main():
             print(f"  {a['day']}: add {a['add_player']}, drop {a['drop_player']}  (+{a['expected_gain']:.1f} expected FP)")
     # The moves that are played out in the forecast (none unless PICKUPS_IN_FORECAST).
     planned_moves = moves
-    moves = moves if PICKUPS_IN_FORECAST else []
+    moves = pending_moves + (moves if PICKUPS_IN_FORECAST else [])
     if planned_moves and not PICKUPS_IN_FORECAST:
         print("Forecast uses current rosters; the moves above are advice only (PICKUPS_IN_FORECAST = False).")
     roster_template = build_roster_template(rostered, merged, moves)
@@ -3526,9 +3700,10 @@ def main():
         event_poss=event_poss,
         pickup_moves=moves,
         roster_template=roster_template,
+        today_finals=today_finals,
     )
     write_daily_outputs(injury_diagnostics, team_proj, merged, rostered, moves, team_names_all,
-                        start_day, event_schedule)
+                        start_day, event_schedule, today_finals=today_finals)
 
     # PPP (simulated days): fantasy points / player-games started and played.
     team_starts = injury_diagnostics.get("team_starts", {})
@@ -3560,7 +3735,8 @@ def main():
     if not PICKUPS_IN_FORECAST:
         pd.DataFrame({norm_id(t): np.round(v, 2) for t, v in team_scores.items()}).to_csv(
             output_path("team_rest_samples_nopickups"), index=False)
-    if moves and start_day < 7 and NO_PICKUP_SIMS > 0:
+    forecast_pickups = [m for m in moves if not m.get("pending")]   # pending ESPN moves are real: kept in both runs
+    if forecast_pickups and start_day < 7 and NO_PICKUP_SIMS > 0:
         print(f"\nComparison run without pickups: {NO_PICKUP_SIMS} simulations ...", flush=True)
         with contextlib.redirect_stdout(io.StringIO()):
             nop = simulate_week_parallel(
@@ -3568,11 +3744,12 @@ def main():
                 replacement_fpg=replacement_fpg, expected_returns=expected_returns, rotations=rotations,
                 nba_status_by_pid=nba_status_by_pid, sims=NO_PICKUP_SIMS, seed=SEED + 99,
                 start_day_index=start_day, event_players=event_players, event_poss=event_poss,
-                pickup_moves=[], roster_template=build_roster_template(rostered, merged, []),
+                pickup_moves=pending_moves, roster_template=build_roster_template(rostered, merged, pending_moves),
+                today_finals=today_finals,
             )[0]
         pd.DataFrame({norm_id(t): np.round(v, 2) for t, v in nop.items()}).to_csv(
             output_path("team_rest_samples_nopickups"), index=False)
-        movers = {norm_id(m.get("fantasy_team_id")) for m in moves}
+        movers = {norm_id(m.get("fantasy_team_id")) for m in forecast_pickups}
         for tid, pts in team_scores.items():
             base = nop.get(tid)
             if base is None:

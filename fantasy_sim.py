@@ -284,90 +284,100 @@ for team in teams:
     team_names[team_id] = team_name
 
 
-rostered_players = []
+def roster_entry_row(fantasy_team_id, fantasy_team, entry, roster_status="ROSTERED"):
+    """One player on a fantasy roster (ESPN mRoster entry) as a player_pool row, or None."""
+    player_pool_entry = entry.get("playerPoolEntry", {})
+    player = player_pool_entry.get("player", {})
+    if not player:
+        return None
+    default_position, eligible_slot_ids, eligible_positions = get_eligibility(player)
+    lineup_slot_id = entry.get("lineupSlotId")
+    actual_fp_avg, projected_fp_avg = get_current_fantasy_stats(player)
+    pro_team_id = player.get("proTeamId")
+    return {
+        "player_id": player.get("id"),
+        "player_name": player.get("fullName", "UNKNOWN"),
+        "nba_team": NBA_TEAMS.get(pro_team_id, f"UNKNOWN({pro_team_id})"),
+        "fantasy_team_id": fantasy_team_id,
+        "fantasy_team": fantasy_team,
+        "roster_status": roster_status,
+        "lineup_slot": LINEUP_SLOTS.get(lineup_slot_id, str(lineup_slot_id)),
+        "injury_status": player.get("injuryStatus", "UNKNOWN"),
+        "default_position": default_position,
+        "eligible_slot_ids": json.dumps(eligible_slot_ids),
+        "eligible_positions": "/".join(eligible_positions),
+        "actual_fp_avg": actual_fp_avg,
+        "projected_fp_avg": projected_fp_avg,
+        "percent_owned": None,
+        "percent_started": None
+    }
 
-for team in teams:
 
-    fantasy_team_id = team.get("id")
+def roster_rows(teams_json, roster_status="ROSTERED"):
+    rows = []
+    for team in teams_json:
+        tid = team.get("id")
+        tname = team_names.get(tid, f"Team {tid}")
+        for entry in (team.get("roster") or {}).get("entries", []):
+            row = roster_entry_row(tid, tname, entry, roster_status)
+            if row is not None:
+                rows.append(row)
+    return rows
 
-    fantasy_team = team_names.get(
-        fantasy_team_id,
-        f"Team {fantasy_team_id}"
-    )
 
-    roster = team.get("roster", {})
-
-    for entry in roster.get("entries", []):
-
-        player_pool_entry = entry.get(
-            "playerPoolEntry",
-            {}
-        )
-
-        player = player_pool_entry.get(
-            "player",
-            {}
-        )
-
-        if not player:
-            continue
-
-        player_id = player.get("id")
-
-        player_name = player.get(
-            "fullName",
-            "UNKNOWN"
-        )
-
-        pro_team_id = player.get("proTeamId")
-
-        nba_team = NBA_TEAMS.get(
-            pro_team_id,
-            f"UNKNOWN({pro_team_id})"
-        )
-
-        injury_status = player.get(
-            "injuryStatus",
-            "UNKNOWN"
-        )
-
-        default_position, eligible_slot_ids, eligible_positions = (
-            get_eligibility(player)
-        )
-
-        lineup_slot_id = entry.get(
-            "lineupSlotId"
-        )
-
-        lineup_slot = LINEUP_SLOTS.get(
-            lineup_slot_id,
-            str(lineup_slot_id)
-        )
-
-        actual_fp_avg, projected_fp_avg = (
-            get_current_fantasy_stats(player)
-        )
-
-        rostered_players.append({
-            "player_id": player_id,
-            "player_name": player_name,
-            "nba_team": nba_team,
-            "fantasy_team_id": fantasy_team_id,
-            "fantasy_team": fantasy_team,
-            "roster_status": "ROSTERED",
-            "lineup_slot": lineup_slot,
-            "injury_status": injury_status,
-            "default_position": default_position,
-            "eligible_slot_ids": json.dumps(eligible_slot_ids),
-            "eligible_positions": "/".join(eligible_positions),
-            "actual_fp_avg": actual_fp_avg,
-            "projected_fp_avg": projected_fp_avg,
-            "percent_owned": None,
-            "percent_started": None
-        })
-
+rostered_players = roster_rows(teams)
 
 rostered_df = pd.DataFrame(rostered_players)
+
+
+# ============================================================
+# TOMORROW'S ROSTERS (pickups and drops that take effect tomorrow)
+# ============================================================
+# ESPN's roster view is for its current day, so a player added for tomorrow is not on it.
+# Ask for tomorrow's roster too and save the differences: the simulator plays them out
+# from that day. Players added for tomorrow are kept in the pool as PENDING_ADD.
+
+PENDING_MOVES_FILE = os.path.join(BASE_DIR, "pending_roster_moves.csv")
+pending_rows, pending_add_rows = [], []
+try:
+    from zoneinfo import ZoneInfo
+    current_sp = int(league_data.get("scoringPeriodId")
+                     or (league_data.get("status") or {}).get("latestScoringPeriod"))
+    today_et = datetime.now(ZoneInfo("America/New_York")).date()
+    _, next_data = espn_get(LEAGUE_URL, params=[("view", "mRoster"), ("scoringPeriodId", current_sp + 1)],
+                            cookies=COOKIES, timeout=30)
+    if next_data is None:
+        raise RuntimeError("no reply")
+    next_rows = roster_rows(next_data.get("teams", []), "PENDING_ADD")
+    now_by_team = {}
+    for r in rostered_players:
+        now_by_team.setdefault(r["fantasy_team_id"], set()).add(r["player_id"])
+    next_by_team = {}
+    for r in next_rows:
+        next_by_team.setdefault(r["fantasy_team_id"], set()).add(r["player_id"])
+    if next_rows:     # an empty reply would look like everyone being dropped
+        names = {r["player_id"]: r["player_name"] for r in rostered_players + next_rows}
+        for tid in sorted(set(now_by_team) | set(next_by_team)):
+            for action, pids in (("ADD", next_by_team.get(tid, set()) - now_by_team.get(tid, set())),
+                                 ("DROP", now_by_team.get(tid, set()) - next_by_team.get(tid, set()))):
+                for pid in sorted(pids):
+                    pending_rows.append({"scoring_period": current_sp + 1,
+                                         "date": str(today_et + timedelta(days=1)),
+                                         "fantasy_team_id": tid,
+                                         "fantasy_team": team_names.get(tid, f"Team {tid}"),
+                                         "player_id": pid, "player_name": names.get(pid, pid),
+                                         "action": action})
+        added = {r["player_id"] for r in pending_rows if r["action"] == "ADD"}
+        pending_add_rows = [r for r in next_rows if r["player_id"] in added]
+    print(f"Tomorrow's rosters (ESPN day {current_sp + 1}): "
+          f"{sum(r['action'] == 'ADD' for r in pending_rows)} pending adds, "
+          f"{sum(r['action'] == 'DROP' for r in pending_rows)} pending drops")
+    for r in pending_rows:
+        print(f"  {r['fantasy_team']}: {r['action'].lower()} {r['player_name']}")
+except Exception as exc:
+    print("WARNING: could not read tomorrow's rosters; pending pickups are left out:", exc)
+pd.DataFrame(pending_rows, columns=["scoring_period", "date", "fantasy_team_id", "fantasy_team",
+                                    "player_id", "player_name", "action"]).to_csv(PENDING_MOVES_FILE, index=False)
 
 print(
     "Current roster entries:",
@@ -522,7 +532,9 @@ print(
 player_pool = pd.concat(
     [
         rostered_df,
-        available_df
+        available_df[~available_df["player_id"].isin({r["player_id"] for r in pending_add_rows})]
+        if len(available_df) else available_df,
+        pd.DataFrame(pending_add_rows, columns=rostered_df.columns),
     ],
     ignore_index=True
 )

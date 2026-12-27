@@ -59,8 +59,6 @@ TEAM_HISTORY_IDS = {
     3: "Jackson",    # The Big KAT-astrophy
     6: "Ryder",      # Scoot N Shoot
 }
-# Relative PPP is shown on a PPP scale: league average over the same weeks = this value.
-RELATIVE_PPP_BASE = 35.0
 
 # Mid-season takeovers: (season, first week, last week, name in the spreadsheet, who it was).
 # Jay took over Smit's team in 2025-26 at 5-4, so weeks 1-9 were Smit's.
@@ -111,17 +109,26 @@ def league_stats(standings_src: pd.DataFrame) -> dict:
         st = frame["starts"].sum()
         return (float(frame["espn_points"].sum() / st), int(st)) if st > 0 else (None, int(st))
 
-    # Relative PPP: a team's PPP against the whole league's PPP in the same weeks, on a PPP scale
-    # where league average = RELATIVE_PPP_BASE. Over several weeks each week's league PPP is weighted by the team's own starts
-    # that week, so a low-scoring week for everyone doesn't count against anyone.
+    # PPP +/-: a team's PPP minus the whole league's PPP in the same weeks (0 = league average).
+    # Over several weeks each week's league PPP is weighted by the team's own starts that week,
+    # so a low-scoring week for everyone doesn't count against anyone.
     by_wk = td.groupby("matchup_period")[["espn_points", "starts"]].sum()
     league_wk = (by_wk["espn_points"] / by_wk["starts"].where(by_wk["starts"] > 0)).to_dict()
 
     def rel(frame):
         wk = frame.groupby("matchup_period")[["espn_points", "starts"]].sum()
-        expected = sum(st * league_wk.get(mp, float("nan")) for mp, st in wk["starts"].items() if st > 0)
-        return (float(RELATIVE_PPP_BASE * wk["espn_points"].sum() / expected)
-                if expected and expected == expected else None)
+        st = wk["starts"].sum()
+        expected = sum(n * league_wk.get(mp, float("nan")) for mp, n in wk["starts"].items() if n > 0)
+        return (float((wk["espn_points"].sum() - expected) / st)
+                if st > 0 and expected == expected else None)
+
+    # Players +/-: a team's starts minus the average team's starts in the same weeks.
+    n_teams = max(td["fantasy_team_id"].nunique(), 1)
+    avg_starts_wk = (by_wk["starts"] / n_teams).to_dict()
+
+    def starts_pm(frame, weeks):
+        st = frame["starts"].sum()
+        return round(float(st - sum(avg_starts_wk.get(mp, 0.0) for mp in weeks)), 1)
 
     rows = []
     for tid, g in td.groupby("fantasy_team_id"):
@@ -138,7 +145,12 @@ def league_stats(standings_src: pd.DataFrame) -> dict:
                      "weekRel": _num(rel(g[g["matchup_period"] == cur]), 1),
                      "lastWeekRel": _num(rel(g[g["matchup_period"] == cur - 1]), 1),
                      "last3Rel": _num(rel(g[g["matchup_period"].between(l3_end - 2, l3_end)]), 1),
-                     "seasonRel": _num(rel(g), 1)})
+                     "seasonRel": _num(rel(g), 1),
+                     "weekStartsRel": starts_pm(g[g["matchup_period"] == cur], [cur]),
+                     "lastWeekStartsRel": starts_pm(g[g["matchup_period"] == cur - 1], [cur - 1]),
+                     "last3StartsRel": starts_pm(g[g["matchup_period"].between(l3_end - 2, l3_end)],
+                                                 range(l3_end - 2, l3_end + 1)),
+                     "seasonStartsRel": starts_pm(g, [mp for mp in by_wk.index if mp <= cur])})
 
     who = lambda tid: {"team": name.get(tid, str(tid)), "manager": mgr.get(tid, "")}
     records = []
@@ -178,7 +190,7 @@ def league_stats(standings_src: pd.DataFrame) -> dict:
             t = top_games[0]
             records.insert(0, {"label": "Highest single game", "value": t["points"], "unit": "points",
                                "team": t["team"], "manager": t["manager"], "player": t["player"], "when": t["when"]})
-    return {"pppBase": RELATIVE_PPP_BASE, "ppp": rows, "records": records, "topGames": top_games,
+    return {"ppp": rows, "records": records, "topGames": top_games,
             "weeksDone": int(weeks["matchup_period"].nunique()) if len(weeks) else 0, "currentWeek": cur}
 
 
@@ -1997,29 +2009,30 @@ let pppSort = {key:'season', dir:-1}, pppRel = false;
 function renderStats(){
   const S = D.stats || {};
   if (!(S.ppp || []).length) return `<h2>PPP and records</h2><p class="empty">Season stats appear after the ESPN download has collected finished days.</p>`;
-  const R = pppRel ? 'Rel' : '';           // Relative PPP columns end in "Rel"
+  const R = pppRel ? 'Rel' : '';           // PPP +/- columns end in "Rel"
   const rows = [...S.ppp].sort((a,b) => {
     const k = pppSort.key === 'name' ? 'name' : pppSort.key + R;
     if (k === 'name') return pppSort.dir * (a.manager || a.team).localeCompare(b.manager || b.team) * -1;
-    return pppSort.dir * (((a[k] ?? -1) - (b[k] ?? -1)));
+    return pppSort.dir * (((a[k] ?? -999) - (b[k] ?? -999)));
   });
   const th = (k, label) => `<th scope="col" class="sort${k==='name'?' l':''}" data-sort="${k}" tabindex="0"
       aria-sort="${pppSort.key===k ? (pppSort.dir < 0 ? 'descending' : 'ascending') : 'none'}">${label}</th>`;
   const best = k => Math.max(...S.ppp.map(r => r[k] ?? -Infinity));
-  const base = S.pppBase || 35;
-  const relCls = v => v === null || v === undefined ? '' : v >= base * 1.03 ? 'wl-w' : v <= base * 0.97 ? 'wl-l' : '';
-  const cell = (v, n, k) => `<td class="${v !== null && v === best(k) ? 'big' : ''}${pppRel ? ' ' + relCls(v) : ''}">${fmt(v, 1)}<span class="sub opt">${n} starts</span></td>`;
+  const relCls = v => v === null || v === undefined ? '' : v >= 1 ? 'wl-w' : v <= -1 ? 'wl-l' : '';
+  const sgn = v => v === null || v === undefined ? fmt(v, 1) : (v > 0.05 ? '+' : v < -0.05 ? '\u2212' : '') + fmt(Math.abs(v), 1);
+  const sgnInt = v => { const r = Math.round(v || 0); return r > 0 ? '+' + r : r < 0 ? '\u2212' + Math.abs(r) : '0'; };
+  const cell = (v, n, k) => `<td class="${v !== null && v === best(k) ? 'big' : ''}${pppRel ? ' ' + relCls(v) : ''}">${pppRel ? sgn(v) : fmt(v, 1)}<span class="sub opt">${pppRel ? sgnInt(n) + (Math.abs(Math.round(n || 0)) === 1 ? ' player' : ' players') : n + ' starts'}</span></td>`;
   const preWeek = S.ppp.every(r => !r.weekStarts) && S.ppp.some(r => r.lastWeekStarts);
   const wk = preWeek ? 'lastWeek' : 'week';
   let html = `<h2>Points per player</h2>
     <p class="lede">Fantasy points divided by games played by players in the active lineup, from ESPN's actual scores. ${preWeek ? '' : '"Last 3 weeks" includes this week so far.'}${preWeek ? " This week's games haven't started yet, so the first column shows last week and \"Last 3 weeks\" is the three weeks before this one." : ''}</p>
-    <div class="seg" role="group" aria-label="Measure">${[[false,'PPP'],[true,'Relative PPP']].map(([v,l]) => `<button type="button" data-rel="${v}" aria-pressed="${v === pppRel}">${l}</button>`).join('')}</div>
-    ${pppRel ? `<p class="lede">Relative PPP puts every team on the same footing by scaling against the whole league's PPP in the same weeks, so that <b>league average is always ${fmt(base, 1)}</b>: a team 10% better than the league shows ${fmt(base * 1.1, 1)}, 10% worse ${fmt(base * 0.9, 1)}. Over several weeks, each week is weighted by that team's starts, so a low-scoring week for everyone doesn't count against anyone.</p>` : ''}
+    <div class="seg" role="group" aria-label="Measure">${[[false,'PPP'],[true,'PPP +/\u2212']].map(([v,l]) => `<button type="button" data-rel="${v}" aria-pressed="${v === pppRel}">${l}</button>`).join('')}</div>
+    ${pppRel ? `<p class="lede">PPP +/\u2212 is a team's PPP minus the whole league's PPP in the same weeks, so <b>0 is league average</b>: +2.0 means each start scored 2 points more than the league's average start. Over several weeks, each week is weighted by that team's starts, so a low-scoring week for everyone doesn't count against anyone. Under each number, <b>players</b> is how many more (or fewer) players that team got into its lineup than the average team in the same weeks.</p>` : ''}
     <div class="tablewrap"><table class="num tight" id="ppp-table"><thead><tr>${th('name','Manager')}${th(wk, preWeek ? 'Last week' : 'This week')}${th('last3','Last 3 weeks')}${th('season','Season')}</tr></thead><tbody>${
       rows.map(r => `<tr class="${r.team===mine?'mine':''}"><td class="l wrapcell">${who(r.team, r.manager)}</td>
-        ${cell(r[wk + R], r[wk + 'Starts'], wk + R)}${cell(r['last3' + R], r.last3Starts, 'last3' + R)}${cell(r['season' + R], r.seasonStarts, 'season' + R)}</tr>`).join('')
+        ${cell(r[wk + R], r[wk + 'Starts' + R], wk + R)}${cell(r['last3' + R], r['last3Starts' + R], 'last3' + R)}${cell(r['season' + R], r['seasonStarts' + R], 'season' + R)}</tr>`).join('')
     }</tbody></table></div>
-    <p class="note">The best value in each column is in bold${pppRel ? '; green is 3% or more above average, red 3% or more below' : ''}. Click a column heading to sort.</p>`;
+    <p class="note">The best value in each column is in bold${pppRel ? '; green is 1 point or more above average, red 1 point or more below' : ''}. Click a column heading to sort.</p>`;
   const recs = S.records || [];
   html += `<h2 style="margin-top:28px">League records</h2>
     <p class="lede">From every finished day this season.${S.weeksDone ? '' : ' Weekly records start once the first full week is finished.'}</p>`;
