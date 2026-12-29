@@ -68,29 +68,39 @@ def nba_day_finished(day):
 
 def target_week_start():
     """
-    Monday of the fantasy week to forecast (US Eastern). The week moves on as soon as
-    Sunday's last NBA game is final, instead of waiting for ESPN's overnight switch;
-    and stays on the old week if Sunday's games run past midnight.
+    (first day, number of days) of the fantasy matchup to forecast (US Eastern). Matchups are
+    Monday-Sunday weeks except the long ones in matchup_calendar.py. The forecast moves on as
+    soon as the matchup's last NBA game is final, instead of waiting for ESPN's overnight
+    switch, and stays on the old matchup if its last night's games run past midnight.
     """
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
+    from matchup_calendar import matchup_containing, next_matchup, previous_matchup
     today = datetime.now(ZoneInfo("America/New_York")).date()
-    monday = today - timedelta(days=today.weekday())
-    if today.weekday() == 6:                       # Sunday: move on once every game is final
+    start, n = matchup_containing(today)
+    last = start + timedelta(days=n - 1)
+    if today == last:                               # last day: move on once every game is final
         if nba_day_finished(today):
-            return monday + timedelta(days=7), "Sunday's games are all final: forecasting next week"
-    elif today.weekday() == 0:                     # Monday: unless Sunday's games are still going
+            nxt = next_matchup(start, n)
+            return nxt[0], nxt[1], "the matchup's last games are all final: forecasting the next one"
+    elif today == start:                            # first day: unless last night's games are still going
         if nba_day_finished(today - timedelta(days=1)) is False:
-            return monday - timedelta(days=7), "Sunday's games are still going: staying on last week"
-    return monday, "current US Eastern week"
+            prv = previous_matchup(start)
+            return prv[0], prv[1], "last night's games are still going: staying on the last matchup"
+    return start, n, "current matchup"
 
 
 def main():
     start = time.time()
     if not os.environ.get("WEEK_START"):
-        week, why = target_week_start()
+        week, n_days, why = target_week_start()
         os.environ["WEEK_START"] = str(week)
-        print(f"Fantasy week starting {week} ({why})", flush=True)
+        os.environ["MATCHUP_DAYS"] = str(n_days)
+        print(f"Fantasy matchup starting {week}, {n_days} days ({why})", flush=True)
+    elif not os.environ.get("MATCHUP_DAYS"):
+        from matchup_calendar import current_matchup
+        week, n_days = current_matchup()
+        os.environ["WEEK_START"], os.environ["MATCHUP_DAYS"] = str(week), str(n_days)
     for i, (label, script, required) in enumerate(STEPS, 1):
         print(f"\n{'=' * 100}\nSTEP {i}/{len(STEPS)}: {label} ({script})\n{'=' * 100}", flush=True)
         t0 = time.time()

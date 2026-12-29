@@ -49,7 +49,8 @@ import time
 
 LEAGUE_ID = 1421453942
 SEASON = 2027
-DAYS_PER_MATCHUP = 7          # Mon-Sun weekly matchups in this league
+DAYS_PER_MATCHUP = 7          # Mon-Sun weekly matchups; longer ones are in matchup_calendar.py
+from matchup_calendar import matchup_containing
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUTPUT_FILE = os.path.join(BASE_DIR, "fantasy_matchups.csv")
@@ -459,7 +460,8 @@ def parse_matchups(data: dict) -> pd.DataFrame:
         for side in (m.get("home") or {}, m.get("away") or {}):
             keys |= set(_points_by_period(side))
     today_et = datetime.now(ZoneInfo("America/New_York")).date()
-    first_sp_by_date = current_sp - today_et.weekday()
+    cal_start, _ = matchup_containing(today_et)
+    first_sp_by_date = current_sp - (today_et - cal_start).days
     if keys:
         first_sp = min(keys)
         if first_sp != first_sp_by_date:
@@ -469,21 +471,29 @@ def parse_matchups(data: dict) -> pd.DataFrame:
     else:
         first_sp = first_sp_by_date
         print("NOTE: no points recorded yet this week; week start taken from the US calendar.")
-    period_sps = list(range(first_sp, first_sp + DAYS_PER_MATCHUP))
-    stray = sorted(k for k in keys if k not in period_sps)
-    if stray:
-        raise SystemExit(
-            f"ESPN points exist for days {stray} outside a 7-day week starting at day {first_sp}. "
-            "This matchup period may not be a Mon-Sun week; run with --save-raw and send the file."
-        )
     # ESPN moves to the next day some hours after midnight US Eastern. Until then
     # the US calendar is a day ahead of ESPN's current day; anchor dates on ESPN.
-    lag = (today_et.weekday() - (current_sp - first_sp)) % 7
-    if lag not in (0, 1):
-        print(f"NOTE: ESPN's day and the US Eastern calendar differ by {lag} days; using the calendar.")
+    lag = None
+    for cand in (0, 1):
+        d = today_et - timedelta(days=cand)
+        if (d - matchup_containing(d)[0]).days == current_sp - first_sp:
+            lag = cand
+            break
+    if lag is None:
+        print("NOTE: ESPN's day and the US Eastern calendar disagree; using the calendar.")
         lag = 0
     current_date = today_et - timedelta(days=lag)
     week_start = current_date - timedelta(days=(current_sp - first_sp))
+    n_days = matchup_containing(week_start)[1]          # 7, or more for a long matchup
+    if n_days != DAYS_PER_MATCHUP:
+        print(f"Matchup {current_mp} is {n_days} days long ({week_start} to {week_start + timedelta(days=n_days - 1)}).")
+    period_sps = list(range(first_sp, first_sp + n_days))
+    stray = sorted(k for k in keys if k not in period_sps)
+    if stray:
+        raise SystemExit(
+            f"ESPN points exist for days {stray} outside the {n_days}-day matchup starting at day {first_sp}. "
+            "This matchup may be longer than matchup_calendar.py says: add it to LONG_MATCHUPS there."
+        )
 
     # Today counts as finished once every NBA game on ESPN's current day is over,
     # using ESPN's points for today, instead of waiting for ESPN's overnight rollover.
@@ -539,7 +549,7 @@ def parse_matchups(data: dict) -> pd.DataFrame:
         target_date = datetime.strptime(target, "%Y-%m-%d").date()
         nxt_rows = [m for m in schedule if int(m.get("matchupPeriodId", -1)) == current_mp + 1]
         if target_date > week_start and nxt_rows:
-            if first_sim_day < DAYS_PER_MATCHUP:
+            if first_sim_day < n_days:
                 print("WARNING: moving to next week, but ESPN does not have every day of last week "
                       "yet; last week's totals may be incomplete.")
             for m in schedule:
@@ -556,8 +566,9 @@ def parse_matchups(data: dict) -> pd.DataFrame:
                     last_week[away["teamId"]] = (a, h)
             mp_eff, rolled = current_mp + 1, True
             week_start = target_date
-            first_sp = first_sp + DAYS_PER_MATCHUP
-            period_sps = list(range(first_sp, first_sp + DAYS_PER_MATCHUP))
+            first_sp = first_sp + n_days
+            n_days = matchup_containing(target_date)[1]
+            period_sps = list(range(first_sp, first_sp + n_days))
             completed_sps, first_sim_day = [], 0
             print(f"Week {current_mp} is final; forecasting week {mp_eff} (starting {week_start}) "
                   "before ESPN switches over.")
@@ -580,7 +591,7 @@ def parse_matchups(data: dict) -> pd.DataFrame:
     if ACQUISITION_LIMIT_OVERRIDE is not None:
         matchup_limit, limit_per_day = int(ACQUISITION_LIMIT_OVERRIDE), False
     season_limit = _limit(acq.get("acquisitionLimit"))
-    remaining_days = DAYS_PER_MATCHUP - first_sim_day
+    remaining_days = n_days - first_sim_day
 
     team_info = {}
     for t in data.get("teams") or []:
@@ -762,7 +773,8 @@ def main():
 
     df.to_csv(args.out, index=False)
 
-    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    from matchup_calendar import day_labels
+    days = day_labels(len(json.loads(df["scoring_period_ids"].iloc[0])))
     first = int(df["first_sim_day_index"].iloc[0])
     print()
     print(f"Matchup period {df['matchup_period'].iloc[0]} | ESPN scoring period now: "

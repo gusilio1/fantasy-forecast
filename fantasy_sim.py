@@ -882,25 +882,12 @@ player_pool[
 # CURRENT WEEK
 # ============================================================
 
-# Monday of the current US Eastern week (override with WEEK_START=YYYY-MM-DD).
-_week_override = os.environ.get("WEEK_START", "").strip()
-if _week_override:
-    week_start = datetime.strptime(_week_override, "%Y-%m-%d")
-else:
-    from zoneinfo import ZoneInfo
-    _today_et = datetime.now(ZoneInfo("America/New_York")).date()
-    _monday = _today_et - timedelta(days=_today_et.weekday())
-    week_start = datetime(_monday.year, _monday.month, _monday.day)
-
-day_names = [
-    "Mon",
-    "Tue",
-    "Wed",
-    "Thu",
-    "Fri",
-    "Sat",
-    "Sun"
-]
+# The current fantasy matchup: usually Monday-Sunday; longer ones are in matchup_calendar.py.
+# run_pipeline.py passes it on as WEEK_START and MATCHUP_DAYS.
+from matchup_calendar import current_matchup, day_labels
+_mstart, MATCHUP_DAYS = current_matchup()
+week_start = datetime(_mstart.year, _mstart.month, _mstart.day)
+day_names = day_labels(MATCHUP_DAYS)
 
 
 # ============================================================
@@ -913,7 +900,7 @@ print(
     week_start.strftime("%Y-%m-%d"),
     "to",
     (
-        week_start + timedelta(days=6)
+        week_start + timedelta(days=MATCHUP_DAYS - 1)
     ).strftime("%Y-%m-%d")
 )
 
@@ -921,7 +908,7 @@ print(
 team_schedule = {}
 
 
-for day_number in range(7):
+for day_number in range(MATCHUP_DAYS):
 
     date = (
         week_start

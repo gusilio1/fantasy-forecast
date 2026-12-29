@@ -232,7 +232,11 @@ def load_learned_corrections() -> dict:
     })
     return out
 
-DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+from matchup_calendar import current_matchup, day_labels
+# The matchup being forecast: usually Mon-Sun; longer ones (All-Star break) are listed in
+# matchup_calendar.py. run_pipeline.py passes it on as WEEK_START and MATCHUP_DAYS.
+_MATCHUP_START, N_DAYS = current_matchup()
+DAY_NAMES = day_labels(N_DAYS)       # "Mon".."Sun", then "Mon2".."Sun2" for a two-week matchup
 
 # Physical active lineup places.
 ACTIVE_LINEUP_SLOTS = [
@@ -247,6 +251,8 @@ def _current_week_start() -> pd.Timestamp:
     override = os.environ.get("WEEK_START", "").strip()
     if override:
         return pd.Timestamp(override).normalize()
+    if N_DAYS != 7:
+        return pd.Timestamp(_MATCHUP_START).normalize()
     from zoneinfo import ZoneInfo
     from datetime import datetime as _dt
     today = pd.Timestamp(_dt.now(ZoneInfo("America/New_York")).date())
@@ -435,7 +441,7 @@ def sample_out_return_dates(
         rbase = pd.Timestamp(rdate).normalize()
         # If ESPN already says the player returns after this fantasy week, there is
         # zero chance of playing this week. Do not let any later draw override that.
-        if rbase > (WEEK_START + pd.Timedelta(days=6)).normalize():
+        if rbase > (WEEK_START + pd.Timedelta(days=N_DAYS - 1)).normalize():
             sampled[norm_id(pid)] = rbase
             continue
         u = rng.random()
@@ -472,7 +478,7 @@ def player_available_today(
         espn_return = info.get("return_date")
         if espn_return is not None:
             espn_return = pd.Timestamp(espn_return).normalize()
-            week_end = (WEEK_START + pd.Timedelta(days=6)).normalize()
+            week_end = (WEEK_START + pd.Timedelta(days=N_DAYS - 1)).normalize()
             if espn_return > week_end:
                 return False
 
@@ -1351,6 +1357,7 @@ def download_event_schedule():
             all_rows.append({
                 "game_id": str(event.get("id", "")),
                 "date": game_day.strftime("%Y-%m-%d"),
+                "start_utc": str(event.get("date", "")),     # tip-off time (ESPN, UTC)
                 "day": day_name,
                 "team_a": teams[0],
                 "team_b": teams[1],
@@ -2420,7 +2427,7 @@ def load_pending_moves(merged: pd.DataFrame, matchups: pd.DataFrame | None, star
     Adds and drops already made on ESPN that take effect on a later day (fantasy_sim.py reads
     tomorrow's rosters). Returned in the pickup-move format, so they are played out from that day.
     """
-    if not os.path.exists(PENDING_MOVES_FILE) or start_day >= 7:
+    if not os.path.exists(PENDING_MOVES_FILE) or start_day >= N_DAYS:
         return []
     pm = pd.read_csv(PENDING_MOVES_FILE, dtype={"player_id": str})
     if pm.empty:
@@ -2441,7 +2448,7 @@ def load_pending_moves(merged: pd.DataFrame, matchups: pd.DataFrame | None, star
             day_i = sps.index(sp)
         else:                                    # no matchup file: fall back to the date
             day_i = (pd.Timestamp(r["date"]) - WEEK_START).days
-            if not 0 <= day_i < 7:
+            if not 0 <= day_i < N_DAYS:
                 continue
         day = DAY_NAMES[max(day_i, start_day)]
         pid = norm_id(r["player_id"])
@@ -2473,7 +2480,7 @@ def load_today_finals(start_day: int):
     count as actual; their games are not simulated, and the lineup places their fantasy
     starters used are not refilled. Games still in progress are simulated in full.
     """
-    if start_day >= 7 or not os.path.exists(TODAY_FINALS_FILE):
+    if start_day >= N_DAYS or not os.path.exists(TODAY_FINALS_FILE):
         return None
     f = pd.read_csv(TODAY_FINALS_FILE, dtype={"player_id": str})
     if f.empty or int(f["day_index"].iloc[0]) != start_day:
@@ -2953,12 +2960,12 @@ def simulate_week(
             "player_name": name_by_pid_all.get(pid, pid),
             "player_id": pid,
             "espn_return_date": rd.date() if rd is not None else None,
-            "week_end": (WEEK_START + pd.Timedelta(days=6)).date(),
+            "week_end": (WEEK_START + pd.Timedelta(days=N_DAYS - 1)).date(),
             "opportunities": opps,
             "available": avail,
             "play_rate": (avail / opps) if opps else np.nan,
             "absent_rate": (1.0 - avail / opps) if opps else np.nan,
-            "post_week_return_gate": bool(rd is not None and pd.Timestamp(rd).normalize() > (WEEK_START + pd.Timedelta(days=6)).normalize()),
+            "post_week_return_gate": bool(rd is not None and pd.Timestamp(rd).normalize() > (WEEK_START + pd.Timedelta(days=N_DAYS - 1)).normalize()),
         })
     if audit_rows:
         audit_df = pd.DataFrame(audit_rows).sort_values(["post_week_return_gate", "player_name"], ascending=[False, True])
@@ -3329,7 +3336,7 @@ def load_matchups():
     if not os.path.exists(MATCHUPS_FILE):
         first = int(SIMULATE_FROM_DAY) if SIMULATE_FROM_DAY is not None else 0
         print()
-        print("No fantasy_matchups.csv found: simulating from", DAY_NAMES[first] if first < 7 else "end",
+        print("No fantasy_matchups.csv found: simulating from", DAY_NAMES[first] if first < N_DAYS else "end",
               "with no actual-to-date points and no win probabilities.")
         print("Run fetch_espn_matchups.py first to enable live matchups.")
         return None, first, {}
@@ -3339,7 +3346,7 @@ def load_matchups():
     first = int(m["first_sim_day_index"].iloc[0])
     if SIMULATE_FROM_DAY is not None:
         print(f"SIMULATE_FROM_DAY override: {DAY_NAMES[int(SIMULATE_FROM_DAY)]} "
-              f"(fantasy_matchups.csv said {DAY_NAMES[first] if first < 7 else 'week finished'})")
+              f"(fantasy_matchups.csv said {DAY_NAMES[first] if first < N_DAYS else 'week finished'})")
         if int(SIMULATE_FROM_DAY) != first:
             print("WARNING: actual points in fantasy_matchups.csv cover the first "
                   f"{first} day(s); re-run fetch_espn_matchups.py so they match.")
@@ -3556,7 +3563,7 @@ def main():
                  columns=["player_id", "return_date", "public_status"]).to_csv(output_path("expected_returns"), index=False)
     matchups, start_day, completed_points = load_matchups()
     today_finals = load_today_finals(start_day)
-    sim_start_date = WEEK_START + pd.Timedelta(days=min(start_day, 6))
+    sim_start_date = WEEK_START + pd.Timedelta(days=min(start_day, N_DAYS - 1))
     rotations, live_frame, rotation_model, live_diag = load_live_rotation_context(
         team_proj, all_nba_proj, merged, cutoff_day=sim_start_date)
     print(
@@ -3627,7 +3634,7 @@ def main():
         merged.loc[merged["player_id"].map(norm_id).isin(pending_ids), "roster_status"] = "PENDING_ADD"
     advice_rostered = roster_after_moves(rostered, merged, pending_moves)
     moves, advice = [], []
-    if PICKUPS_ENABLED and start_day < 7:
+    if PICKUPS_ENABLED and start_day < N_DAYS:
         caps, left_caps, cap_notes = acquisition_caps(matchups, list(team_names_all))
         fpg_now = current_fpg_values(merged, exp_if_plays)
         moves = plan_pickups(merged, advice_rostered, exp_uncond, start_day, caps, replacement_fpg, fpg_now=fpg_now)
@@ -3736,7 +3743,7 @@ def main():
         pd.DataFrame({norm_id(t): np.round(v, 2) for t, v in team_scores.items()}).to_csv(
             output_path("team_rest_samples_nopickups"), index=False)
     forecast_pickups = [m for m in moves if not m.get("pending")]   # pending ESPN moves are real: kept in both runs
-    if forecast_pickups and start_day < 7 and NO_PICKUP_SIMS > 0:
+    if forecast_pickups and start_day < N_DAYS and NO_PICKUP_SIMS > 0:
         print(f"\nComparison run without pickups: {NO_PICKUP_SIMS} simulations ...", flush=True)
         with contextlib.redirect_stdout(io.StringIO()):
             nop = simulate_week_parallel(
@@ -3767,7 +3774,7 @@ def main():
     # Learned corrections (self-test): scale the level and the spread of the
     # simulated remaining points. Finished days are actual points and never change.
     corr = load_learned_corrections()
-    if corr["active"] and start_day < 7:
+    if corr["active"] and start_day < N_DAYS:
         b, sp = corr["bias"], corr["spread"]
         print(f"\nLearned corrections applied: level x{1 + b:.3f}, spread x{sp:.3f} "
               f"(from {corr['team_weeks']} evaluated team-weeks)")
@@ -3980,7 +3987,7 @@ def main():
     print("  2. waiver pickups / streaming (IR activation + drops now integrated)")
     print()
     print("Live matchups + win probability:         " + ("PASS" if not win_probs.empty else "NOT LOADED (no fantasy_matchups.csv)"))
-    print("Actual-to-date + remaining-days sim:     " + (f"PASS (simulated from {DAY_NAMES[start_day] if start_day < 7 else 'end'})"))
+    print("Actual-to-date + remaining-days sim:     " + (f"PASS (simulated from {DAY_NAMES[start_day] if start_day < N_DAYS else 'end'})"))
     print()
     print(f"Saved: weekly_matchup_{OUTPUT_TAG}_team_summary.csv")
     print(f"Saved: weekly_matchup_{OUTPUT_TAG}_player_summary.csv")

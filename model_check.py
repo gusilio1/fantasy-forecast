@@ -29,7 +29,8 @@ import pandas as pd
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 HIST = os.path.join(BASE, "history")
-DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+from matchup_calendar import day_labels
+DAY_NAMES = day_labels(21)      # "Mon".."Sun", "Mon2".."Sun2", ...: covers long matchups too
 
 # Learning settings
 SHRINK_TEAM_WEEKS = 36        # pseudo team-weeks of "no change" (3 weeks of a 12-team league)
@@ -84,10 +85,18 @@ def f(x):
 # 1. RECORD THIS RUN'S PREDICTIONS
 # =============================================================================
 
+def matchup_days(fm: pd.DataFrame) -> int:
+    """Days in the current matchup (7, or more for a long one)."""
+    try:
+        return len(json.loads(str(fm["scoring_period_ids"].iloc[0])))
+    except (KeyError, ValueError, TypeError):
+        return 7
+
+
 def record_snapshots(fm: pd.DataFrame, run_utc: str, corr_used: dict):
     mp = int(fm["matchup_period"].iloc[0])
     snap_day = int(fm["first_sim_day_index"].iloc[0])
-    if snap_day >= 7:
+    if snap_day >= matchup_days(fm):
         return
     samples = read(os.path.join(BASE, "weekly_matchup_v1_8_team_score_samples.csv"))
     raw = read(os.path.join(BASE, "weekly_matchup_v1_8_team_rest_raw.csv"))
@@ -146,11 +155,29 @@ def record_snapshots(fm: pd.DataFrame, run_utc: str, corr_used: dict):
         espn = {nid(a): b for a, b in zip(pool.get("player_id", []), pool.get("projected_fp_avg", []))}
         avg = {nid(a): b for a, b in zip(pool.get("player_id", []), pool.get("actual_fp_avg", []))}
         p["player_id"] = p["player_id"].map(nid)
+        # Only projections made before the player's game tipped off. Later runs that day are
+        # not saved, so the last pre-game snapshot stays (the forecast runs during games too).
+        ev = read(os.path.join(BASE, "nba_week_event_schedule.csv"), dtype=str)
+        if not ev.empty:
+            ev = ev[ev["date"].astype(str).str[:10] == str(date)]
+            now = pd.Timestamp(run_utc)
+            now = now.tz_localize("UTC") if now.tzinfo is None else now.tz_convert("UTC")
+            started = set()
+            for r in ev.itertuples():
+                st = str(getattr(r, "status", "") or "")
+                tip = pd.to_datetime(getattr(r, "start_utc", None), utc=True, errors="coerce")
+                if (st and st != "STATUS_SCHEDULED") or (pd.notna(tip) and now >= tip):
+                    started.update([str(r.team_a), str(r.team_b)])
+            before = len(p)
+            p = p[~p["nba_team"].astype(str).isin(started)]
+            if before > len(p):
+                print(f"Player snapshots: {before - len(p)} players' games have started; their pre-game snapshot is kept.")
         out = pd.DataFrame({
             "date": date, "matchup_period": mp, "player_id": p["player_id"], "player": p["player_name"],
             "fantasy_team": p["fantasy_team"].fillna(""), "fp_if_plays": p["fp_if_plays"].round(2),
             "play_prob": p["play_prob"].round(3), "espn_projection": p["player_id"].map(espn),
             "season_average": p["player_id"].map(avg), "run_utc": run_utc,
+            "pre_tip": True,
         })
         upsert(os.path.join(HIST, "player_snapshots.csv"), out, ["date", "player_id"])
 
@@ -183,7 +210,7 @@ def actual_week_totals(fm: pd.DataFrame) -> pd.DataFrame:
     if td.empty:
         return pd.DataFrame(columns=["matchup_period", "team_id", "actual"])
     cur = int(fm["matchup_period"].iloc[0])
-    done = int(fm["first_sim_day_index"].iloc[0]) >= 7
+    done = int(fm["first_sim_day_index"].iloc[0]) >= matchup_days(fm)
     td["team_id"] = td["fantasy_team_id"].map(nid)
     td["matchup_period"] = pd.to_numeric(td["matchup_period"], errors="coerce")
     td = td[td["matchup_period"].notna()]
@@ -315,6 +342,18 @@ def evaluate(fm: pd.DataFrame) -> dict:
         played = starts[starts["played"].astype(str).str.lower() == "true"][["date", "player_id", "points"]]
         played = played.drop_duplicates(["date", "player_id"])
         ps["player_id"] = ps["player_id"].map(nid)
+        # Snapshots saved before the pre-game rule may have been taken after the game started.
+        # Keep those only if taken before 7pm US Eastern on game day (before almost every tip-off).
+        if "pre_tip" not in ps.columns:
+            ps["pre_tip"] = ""
+        run_et = pd.to_datetime(ps["run_utc"], utc=True, errors="coerce").dt.tz_convert("America/New_York")
+        early = (run_et.dt.strftime("%Y-%m-%d") < ps["date"]) | (
+            (run_et.dt.strftime("%Y-%m-%d") == ps["date"]) & (run_et.dt.hour < 19))
+        legacy = ps["pre_tip"].astype(str).str.upper() != "TRUE"
+        dropped = int((legacy & ~early).sum())
+        ps = ps[~legacy | early]
+        if dropped:
+            print(f"Player check: left out {dropped} older snapshots that may have been taken after tip-off.")
         pe = ps.merge(played, on=["date", "player_id"], how="inner")
         for c in ["fp_if_plays", "espn_projection", "season_average", "points"]:
             pe[c] = pd.to_numeric(pe[c], errors="coerce")

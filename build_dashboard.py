@@ -68,6 +68,8 @@ LEAGUE_HISTORY_FILE = "league_history_2024_2026.csv"   # 2023-24 left out: 10-te
 NBA_RECORDS_FILE = "nba_records.json"
 DAY_FULL = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday",
             "Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday"}
+# Days of a long matchup's second week are "Mon2" ... "Sun2" (matchup_calendar.py); show them plainly.
+DAY_FULL.update({f"{k}{w}": v for w in (2, 3) for k, v in list(DAY_FULL.items())})
 
 
 def _p(name):
@@ -236,7 +238,11 @@ def history_payload(fm: pd.DataFrame) -> dict:
             team_now[alias(m)] = tname.get(t, "")
         mgr_by_tid = {t: alias(m) for t, m in mgr.items()}
         cur = int(fm["matchup_period"].iloc[0])
-        done = int(fm["first_sim_day_index"].iloc[0]) >= 7
+        try:
+            n_days = len(json.loads(str(fm["scoring_period_ids"].iloc[0])))
+        except (KeyError, ValueError, TypeError):
+            n_days = 7
+        done = int(fm["first_sim_day_index"].iloc[0]) >= n_days
         td["tid"] = td["fantasy_team_id"].map(lambda v: _str(int(float(v))))
         td["starts"] = pd.to_numeric(td["starts"], errors="coerce").fillna(0)
         wk = td.groupby(["matchup_period", "tid"]).agg(points=("espn_points", "sum"), starts=("starts", "sum"))
@@ -1370,7 +1376,10 @@ function header(){
   $('#title').textContent = m.matchup_period ? `Week ${m.matchup_period} forecast` : D.title;
   const when = m.generated_utc ? new Date(m.generated_utc).toLocaleString('en-AU',
     {weekday:'short', day:'numeric', month:'short', hour:'numeric', minute:'2-digit'}) : 'unknown';
-  const fd = (m.finished_days || []).map(day), sd = (m.simulated_days || []).map(day);
+  // A long matchup (two weeks) repeats weekday names, so name its days by date instead.
+  const wd = m.week_dates || {}, long = Object.keys(wd).length > 7;
+  const lab = d => long && wd[d] ? `${day(d).slice(0,3)} ${dayMonth(wd[d])}` : day(d);
+  const fd = (m.finished_days || []).map(lab), sd = (m.simulated_days || []).map(lab);
   const span = a => a.length > 2 ? `${a[0]} to ${a[a.length-1]}` : a.join(' and ');
   const done = fd.length ? `${span(fd)} ${fd.length > 1 ? 'are' : 'is'} final` : 'No days are final yet';
   const left = sd.length ? `${span(sd)} ${sd.length > 1 ? 'are' : 'is'} simulated ${fmt(m.sims)} times` : 'the week is complete';
@@ -1523,7 +1532,7 @@ function renderMatchupView(){
     return `<button type="button" class="mvmu${i === mvMatch ? ' on' : ''}" data-mvm="${i}" aria-pressed="${i === mvMatch}"><span>${esc(x.a)}</span><b class="num">${fmt(a.final)}</b><span>${esc(x.b)}</span><b class="num">${fmt(b.final)}</b></button>`; }).join('');
   const pa = pppNow(TA), pb = pppNow(TB);
   const fact = (a, label, b, sa='', sb='') => `<span class="num">${a}${sa ? `<span class="sub">${sa}</span>` : ''}</span><span class="k">${label}</span><span class="num r">${b}${sb ? `<span class="sub">${sb}</span>` : ''}</span>`;
-  const daysHtml = V.days.map((d, i) => `<button type="button" class="mvday${i === k ? ' on' : ''}" data-mvd="${i}" aria-pressed="${i === k}"><b>${esc(d)} ${esc(dayMonth(V.dates[i]).split(' ')[0])}</b><small>${V.final[i] ? 'Final' : (i === V.final.indexOf(false) ? 'Next' : 'Projected')}</small></button>`).join('');
+  const daysHtml = V.days.map((d, i) => `<button type="button" class="mvday${i === k ? ' on' : ''}" data-mvd="${i}" aria-pressed="${i === k}"><b>${esc(day(d).slice(0,3))} ${esc(dayMonth(V.dates[i]).split(' ')[0])}</b><small>${V.final[i] ? 'Final' : (i === V.final.indexOf(false) ? 'Next' : 'Projected')}</small></button>`).join('');
   const la = mvLineup(V, m.a, k), lb = mvLineup(V, m.b, k);
   const row = (a, b, slot) => { const ng = (!a || !a.d[k]) && (!b || !b.d[k]);
     return `<tr class="${ng ? 'ng' : ''}"><td>${a ? mvPlayer(a, k, V) : ''}</td>${mvFp(a, k, V, '')}<td class="slot">${slot}</td>${mvFp(b, k, V, 'l')}<td class="r">${b ? mvPlayer(b, k, V, true) : ''}</td></tr>`; };
@@ -1535,7 +1544,7 @@ function renderMatchupView(){
   if (ni) body += `<tr class="sec"><td colspan="5">Injured reserve</td></tr>` + Array.from({length: ni}, (_, i) => row(la.ir[i], lb.ir[i], 'IR')).join('');
   const cnt = L => L.start.filter(p => p && p.d[k] && (V.final[k] ? p.d[k].pl : (p.d[k].p ?? 1) >= 0.5)).length;
   const W = D.daily || {}, A = (W.teams || {})[m.a], B = (W.teams || {})[m.b];
-  const dt = (A && B) ? W.days.map((d, i) => `<tr class="${i === k ? 'on' : ''}"><td>${esc(d)}</td><td class="${W.final[i] ? '' : 'p'}">${fmt(A.pts[i])}</td><td class="${W.final[i] ? '' : 'p'}">${fmt(B.pts[i])}</td><td>${signed(A.cum[i] - B.cum[i], 0)}</td></tr>`).join('') : '';
+  const dt = (A && B) ? W.days.map((d, i) => `<tr class="${i === k ? 'on' : ''}"><td>${esc(day(d).slice(0,3))}${W.days.length > 7 ? ' ' + esc(dayMonth(W.dates[i]).split(' ')[0]) : ''}</td><td class="${W.final[i] ? '' : 'p'}">${fmt(A.pts[i])}</td><td class="${W.final[i] ? '' : 'p'}">${fmt(B.pts[i])}</td><td>${signed(A.cum[i] - B.cum[i], 0)}</td></tr>`).join('') : '';
   const lead = (A && B) ? A.cum[k] - B.cum[k] : 0;
   return `<div class="mvstrip" role="group" aria-label="Matchups">${strip}</div>
   <div class="mvgrid"><div>
@@ -1564,7 +1573,7 @@ function renderMatchupView(){
   </div>
   <aside class="mvrail"><section class="mvcard mvch" aria-label="Running total">
     <h3>Running total</h3>
-    <p class="sub num">After ${esc(day(V.days[k]))}: <b>${fmt(A && A.cum[k])}</b> v <b>${fmt(B && B.cum[k])}</b> · ${Math.abs(lead) < 0.5 ? 'level' : `${esc(lead > 0 ? m.a : m.b)} by ${fmt(Math.abs(lead))}`}${V.final[k] ? '' : ' (projected)'}</p>
+    <p class="sub num">After ${esc(V.days.length > 7 ? day(V.days[k]).slice(0,3) + ' ' + dayMonth(V.dates[k]) : day(V.days[k]))}: <b>${fmt(A && A.cum[k])}</b> v <b>${fmt(B && B.cum[k])}</b> · ${Math.abs(lead) < 0.5 ? 'level' : `${esc(lead > 0 ? m.a : m.b)} by ${fmt(Math.abs(lead))}`}${V.final[k] ? '' : ' (projected)'}</p>
     <div class="mvkey"><span><i style="background:var(--a)"></i>${esc(m.a)}</span><span><i style="background:var(--b)"></i>${esc(m.b)}</span><span>dashed = projected, shading = 80% range</span></div>
     <svg id="mvchart" role="img" aria-label="Both teams' running totals by day"></svg>
     <table class="mvdt num"><thead><tr><th>Day</th><th>${esc(mgr(m.a) || m.a)}</th><th>${esc(mgr(m.b) || m.b)}</th><th>Lead</th></tr></thead><tbody>${dt}</tbody></table>
@@ -1595,7 +1604,7 @@ function drawMvChart(){
     if (nf < n) g += `<path d="${path(P(T_, nf, n))}" fill="none" stroke="${col}" stroke-width="2.5" stroke-dasharray="6 5"/>`;
     T_.cum.forEach((v, i) => g += `<circle cx="${X(i+1)}" cy="${Y(v)}" r="${i === k ? 7 : 4}" fill="${W.final[i] ? col : 'var(--surface)'}" stroke="${i === k ? 'var(--ink)' : col}" stroke-width="${i === k ? 3 : 2}"/>`);
   }
-  W.days.forEach((d, i) => g += `<text x="${X(i+1)}" y="${H-8}" text-anchor="middle" style="${i === k ? 'fill:var(--ink)' : ''}">${esc(d)}</text><rect x="${X(i)}" y="${T}" width="${X(1)-X(0)}" height="${H-T-Bm}" fill="transparent" data-mvd="${i}"/>`);
+  W.days.forEach((d, i) => g += `<text x="${X(i+1)}" y="${H-8}" text-anchor="middle" style="${i === k ? 'fill:var(--ink)' : ''}">${esc(W.days.length > 7 ? day(d).slice(0,1) : day(d).slice(0,3))}</text><rect x="${X(i)}" y="${T}" width="${X(1)-X(0)}" height="${H-T-Bm}" fill="transparent" data-mvd="${i}"/>`);
   svg.setAttribute('viewBox', `0 0 ${wd} ${H}`); svg.innerHTML = g;
 }
 let mvRO = null;
@@ -1603,6 +1612,10 @@ function bindMatchupView(){
   const panel = document.getElementById('panel-matchup');
   if (!panel) return;
   drawMvChart();
+  // Keep the chosen day visible in the day strip (a long matchup has 14 days).
+  const strip = panel.querySelector('.mvdays'), on = strip && strip.querySelector('.mvday.on');
+  if (strip && on && strip.scrollWidth > strip.clientWidth)
+    strip.scrollLeft = Math.max(0, on.offsetLeft - strip.offsetLeft - (strip.clientWidth - on.offsetWidth) / 2);
   if (mvRO) mvRO.disconnect();
   const svg = document.getElementById('mvchart');
   if (svg) { mvRO = new ResizeObserver(drawMvChart); mvRO.observe(svg); }
@@ -1706,7 +1719,7 @@ function renderDaily(){
       ${nFinal < n ? `<span><i class="kp"></i>Projected</span><span><i class="kr" style="background:color-mix(in srgb,var(--a) 20%,transparent)"></i>80% range</span>` : ''}</div>
     <div class="dchart">${svg}${ticks.map(v => `<span class="ylab num" style="top:${Y(v)}%">${fmt(v)}</span>`).join('')}
       ${label}${dots(A,'a')}${dots(B,'b')}${hits}</div>
-    <div class="dx">${W.days.map((d, i) => `<span class="${i===k?'on':''}" style="left:${X(i+1)}%">${esc(d)}</span>`).join('')}</div>
+    <div class="dx">${W.days.map((d, i) => `<span class="${i===k?'on':''}" style="left:${X(i+1)}%">${esc(W.days.length > 7 ? day(d).slice(0,1) : day(d).slice(0,3))}</span>`).join('')}</div>
     <details><summary>Points each day</summary>
       <div class="tablewrap"><table class="num tight"><thead><tr><th scope="col" class="l">Day</th><th scope="col">${esc(m.a)}</th><th scope="col">${esc(m.b)}</th><th scope="col">Running total</th></tr></thead><tbody>${rows}</tbody></table></div>
       <p class="note">Finished days are ESPN's actual scores; the rest (in italics) are the simulation's average, including expected pickups, so the line ends at the projected final. The shaded band is an 80% range that widens as more games are still to be played.</p>
