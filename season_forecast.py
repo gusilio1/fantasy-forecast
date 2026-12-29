@@ -60,6 +60,10 @@ LEAGUE_TEAM_MISSES = 47.4         # missed field goals per team-game, 2024-26 (r
 PLAYOFF_TEAMS_OVERRIDE = None
 REGULAR_SEASON_WEEKS_OVERRIDE = None
 TIEBREAK_OVERRIDE = None          # "points_for" or "h2h"
+# Matchup periods longer than one week, e.g. {18: 2}. Empty = work it out: ESPN's last scoring
+# day says how many extra weeks there are, and they go to the week with the All-Star break.
+MATCHUP_PERIOD_WEEKS_OVERRIDE: dict = {}
+TITLE_PATHS_FILE = "season_title_paths.csv"   # one random title-winning season per team
 
 STATUS_SHORT_TERM = {"QUESTIONABLE": 0.5, "Q": 0.5, "DAY_TO_DAY": 0.5, "DTD": 0.5,
                      "DOUBTFUL": 0.25, "D": 0.25, "PROBABLE": 0.75, "P": 0.75}
@@ -236,19 +240,46 @@ def team_day_points(players: pd.DataFrame, sched: pd.DataFrame, days: list[date]
 # LEAGUE CALENDAR
 # =============================================================================
 
-def matchup_period_days(settings: dict, current_mp: int, week_start: date, periods: list[int]) -> dict[int, list[date]]:
-    """Days of each matchup period. ESPN maps each matchup period to one or more weeks."""
-    mp_map = {int(k): [int(x) for x in v] for k, v in (settings.get("matchup_periods") or {}).items()}
-    cur_weeks = mp_map.get(current_mp, [current_mp])
-    out = {}
-    for mp in periods:
-        weeks = mp_map.get(mp, [mp - current_mp + cur_weeks[0]])
-        days = []
-        for w in weeks:
-            start = week_start + timedelta(days=7 * (w - cur_weeks[0]))
-            days += [start + timedelta(days=i) for i in range(7)]
-        out[mp] = days
+def matchup_period_days(settings: dict, current_mp: int, week_start: date, periods: list[int],
+                        extra_weeks: dict | None = None) -> dict[int, list[date]]:
+    """
+    Days of each matchup period: one week each, plus extra_weeks {period: n} for longer ones
+    (later periods move back by the same amount).
+    """
+    extra_weeks = extra_weeks or {}
+    out, start = {}, week_start
+    for mp in sorted(periods):
+        n = 1 + int(extra_weeks.get(mp, 0))
+        out[mp] = [start + timedelta(days=i) for i in range(7 * n)]
+        start += timedelta(days=7 * n)
     return out
+
+
+def long_matchup_weeks(settings, fm, today, naive, regular_mps, final_mp, nba_game_days) -> dict:
+    """
+    {period: extra weeks}. ESPN's last scoring day (finalScoringPeriod) says how many days the
+    season has; any days past one-week matchups belong to the period with the All-Star break
+    (the regular-season week with the most days without NBA games).
+    """
+    if MATCHUP_PERIOD_WEEKS_OVERRIDE:
+        return {int(k): int(v) for k, v in MATCHUP_PERIOD_WEEKS_OVERRIDE.items()}
+    fsp = (settings.get("status") or {}).get("finalScoringPeriod")
+    cur_sp = fm["current_scoring_period"].iloc[0] if "current_scoring_period" in fm.columns else None
+    if not fsp or cur_sp is None or pd.isna(cur_sp):
+        return {}
+    final_day = today + timedelta(days=int(fsp) - int(cur_sp))
+    gap = (final_day - naive[final_mp][-1]).days
+    if gap < 7:
+        return {}
+    k = gap // 7
+    empty = {mp: sum(str(d) not in nba_game_days for d in naive[mp]) for mp in regular_mps}
+    best = max(regular_mps, key=lambda mp: (empty[mp], -mp)) if regular_mps else None
+    if best is None or empty[best] < 3:
+        print(f"WARNING: ESPN's season ends {final_day}, {gap} days after one-week matchups would; "
+              "could not find the All-Star week, so the extra time is left out.")
+        return {}
+    print(f"Matchup period {best} is {1 + k} weeks long (All-Star break; ESPN's last day is {final_day}).")
+    return {best: k}
 
 
 def bracket_order(size: int) -> list[int]:
@@ -261,6 +292,57 @@ def bracket_order(size: int) -> list[int]:
             nxt += [s, n + 1 - s]
         order = nxt
     return order
+
+
+def write_title_paths(champ, rng, tids, teams, tix, reg, current_mp, future_mps, mp_days,
+                      cur_week_scores, scores, W_, L_, T_, PF_, rank, round_log, n_rounds, wins, losses, ties):
+    """
+    For each team that wins the title in at least one simulated season, one of those seasons
+    picked at random: its score and result in every remaining week, its final record and seed,
+    and each playoff round.
+    """
+    rounds_left = {n_rounds - 1: "Final", n_rounds - 2: "Semi-final", n_rounds - 3: "Quarter-final"}
+    rows = []
+    for t in tids:
+        i = tix[t]
+        won = np.flatnonzero(champ == i)
+        if not len(won):
+            continue
+        s = int(rng.choice(won))
+        base = {"team_id": t, "team": teams[t], "sim": s, "title_runs": int(len(won)),
+                "final_wins": int(W_[s, i]), "final_losses": int(L_[s, i]), "final_ties": int(T_[s, i]),
+                "seed": int(rank[s, i]) + 1, "points_for": round(float(PF_[s, i]), 1)}
+        weeks = ([(current_mp, cur_week_scores)] if cur_week_scores is not None else []) + \
+                [(mp, scores[:, :, j]) for j, mp in enumerate(future_mps)]
+        for mp, sc in weeks:
+            for r in reg[reg["matchup_period"] == mp].itertuples():
+                if t not in (r.home_id, r.away_id) or r.home_id not in tix or r.away_id not in tix:
+                    continue
+                op = r.away_id if t == r.home_id else r.home_id
+                me_s, op_s = float(sc[s, i]), float(sc[s, tix[op]])
+                rows.append({**base, "stage": "Regular season", "matchup_period": mp,
+                             "dates": f"{mp_days[mp][0]} to {mp_days[mp][-1]}",
+                             "opponent": teams[op], "score": round(me_s), "opponent_score": round(op_s),
+                             "result": "W" if me_s > op_s else "L" if me_s < op_s else "T"})
+        for rnd, mps, a, b, sa, sb in round_log:
+            if i not in (a[s], b[s]):
+                continue
+            mine_a = a[s] == i
+            op_i = b[s] if mine_a else a[s]
+            me_s, op_s = (sa[s], sb[s]) if mine_a else (sb[s], sa[s])
+            if op_i < 0 or not np.isfinite(op_s):
+                rows.append({**base, "stage": rounds_left.get(rnd, f"Round {rnd + 1}") + " (bye)",
+                             "matchup_period": mps[0], "dates": f"{mp_days[mps[0]][0]} to {mp_days[mps[-1]][-1]}",
+                             "opponent": "", "score": round(float(me_s)), "opponent_score": None, "result": "Bye"})
+                continue
+            rows.append({**base, "stage": rounds_left.get(rnd, f"Round {rnd + 1}"), "matchup_period": mps[0],
+                         "dates": f"{mp_days[mps[0]][0]} to {mp_days[mps[-1]][-1]}",
+                         "opponent": teams[tids[op_i]], "opponent_seed": int(rank[s, op_i]) + 1,
+                         "score": round(float(me_s)), "opponent_score": round(float(op_s)),
+                         "result": "W" if me_s >= op_s else "L"})
+    out = pd.DataFrame(rows)
+    out.to_csv(os.path.join(BASE, TITLE_PATHS_FILE), index=False)
+    print(f"Example title runs saved for {out['team'].nunique() if len(out) else 0} teams ({TITLE_PATHS_FILE}).")
 
 
 # =============================================================================
@@ -338,11 +420,18 @@ def main():
     n_rounds = int(np.ceil(np.log2(P)))
     playoff_mps = list(range(R + 1, R + 1 + n_rounds * L))
     future_mps = list(range(current_mp + 1, R + 1))
-    mp_days = matchup_period_days(settings, current_mp, week_start, [current_mp] + future_mps + playoff_mps)
-    last_day = max(max(v) for v in mp_days.values())
-    rem_days_cur = [d for d in mp_days[current_mp][first_sim_day:]]
+    all_mps = [current_mp] + future_mps + playoff_mps
+    naive = matchup_period_days(settings, current_mp, week_start, all_mps)
+    rem_days_cur = [d for d in naive[current_mp][first_sim_day:]]
     first_needed = min([today] + rem_days_cur)
-    nba = load_nba_schedule(first_needed, last_day)
+    fsp = (settings.get("status") or {}).get("finalScoringPeriod")
+    cur_sp = fm["current_scoring_period"].iloc[0] if "current_scoring_period" in fm.columns else None
+    espn_last = (today + timedelta(days=int(fsp) - int(cur_sp))) if fsp and cur_sp is not None and pd.notna(cur_sp) else None
+    nba = load_nba_schedule(first_needed, max([naive[all_mps[-1]][-1]] + ([espn_last] if espn_last else [])))
+    extra = long_matchup_weeks(settings, fm, today, naive, [current_mp] + future_mps, all_mps[-1],
+                               set(nba["date"].astype(str).str[:10]))
+    mp_days = matchup_period_days(settings, current_mp, week_start, all_mps, extra)
+    last_day = max(max(v) for v in mp_days.values())
     # This week's games: use exactly the schedule the weekly simulator used.
     wk_path = os.path.join(BASE, "nba_week_event_schedule.csv")
     if os.path.exists(wk_path):
@@ -471,6 +560,7 @@ def main():
     byes = B - P
     alive = bracket.copy()
     finalists = None
+    round_log = []          # (round, period(s), team a, team b, score a, score b) per sim
     for rnd in range(n_rounds):
         if alive.shape[1] == 2:
             finalists = alive.copy()
@@ -483,8 +573,14 @@ def main():
             sb = np.where(b >= 0, round_scores[np.arange(N), np.maximum(b, 0)], -np.inf)
             coin = rng.random(N) < 0.5
             nxt[:, k] = np.where((sa > sb) | ((sa == sb) & coin), a, b)
+            round_log.append((rnd, playoff_mps[rnd * L:(rnd + 1) * L], a, b, sa, sb))
         alive = nxt
     champ = alive[:, 0]
+    try:
+        write_title_paths(champ, rng, tids, teams, tix, reg, current_mp, future_mps, mp_days,
+                          cur_week_scores, scores, W_, L_, T_, PF_, rank, round_log, n_rounds, wins, losses, ties)
+    except Exception as exc:          # an extra, never worth failing the forecast for
+        print("WARNING: could not save example title runs:", exc)
 
     rows = []
     for t in tids:
