@@ -57,6 +57,7 @@ FILES = [
     ("season_forecast.csv", "season_forecast.csv", "Season simulation: each team's projected wins, playoff/bye/final/title chances, and last_place_prob (\"cage chance\" on the site)."),
     ("season_weeks.csv", "season_weeks.csv", "Season simulation: each future week's projected score and win chance per team."),
     ("season_title_paths.csv", "season_title_paths.csv", "Season simulation: for each team, one randomly chosen simulated season in which it wins the title - its score and result every remaining week, final record and seed, and every playoff round."),
+    ("season_title_runs.json", "season_title_runs.json", "Season simulation: the same title-winning seasons in full - every matchup's scores each remaining week, final standings with seeds, and the whole playoff bracket (team ids as in teams.csv)."),
     ("season_meta.json", "season_meta.json", "Season simulation settings: playoff teams, byes, weeks left, number of simulations."),
 ]
 

@@ -60,10 +60,14 @@ LEAGUE_TEAM_MISSES = 47.4         # missed field goals per team-game, 2024-26 (r
 PLAYOFF_TEAMS_OVERRIDE = None
 REGULAR_SEASON_WEEKS_OVERRIDE = None
 TIEBREAK_OVERRIDE = None          # "points_for" or "h2h"
+# With conferences (ESPN divisions), each conference's best record takes one of the top seeds
+# (the byes); every other seed goes by overall record.
+DIVISION_WINNERS_TOP_SEEDS = True
 # Matchup periods longer than one week, e.g. {18: 2}. Empty = work it out: ESPN's last scoring
 # day says how many extra weeks there are, and they go to the week with the All-Star break.
 MATCHUP_PERIOD_WEEKS_OVERRIDE: dict = {}
 TITLE_PATHS_FILE = "season_title_paths.csv"   # one random title-winning season per team
+TITLE_RUNS_FILE = "season_title_runs.json"     # the same seasons in full, every matchup, for the site
 
 STATUS_SHORT_TERM = {"QUESTIONABLE": 0.5, "Q": 0.5, "DAY_TO_DAY": 0.5, "DTD": 0.5,
                      "DOUBTFUL": 0.25, "D": 0.25, "PROBABLE": 0.75, "P": 0.75}
@@ -302,6 +306,8 @@ def write_title_paths(champ, rng, tids, teams, tix, reg, current_mp, future_mps,
     and each playoff round.
     """
     rounds_left = {n_rounds - 1: "Final", n_rounds - 2: "Semi-final", n_rounds - 3: "Quarter-final"}
+    weeks_for_runs = ([(current_mp, cur_week_scores)] if cur_week_scores is not None else []) + \
+                     [(mp, scores[:, :, j]) for j, mp in enumerate(future_mps)]
     rows = []
     for t in tids:
         i = tix[t]
@@ -312,8 +318,7 @@ def write_title_paths(champ, rng, tids, teams, tix, reg, current_mp, future_mps,
         base = {"team_id": t, "team": teams[t], "sim": s, "title_runs": int(len(won)),
                 "final_wins": int(W_[s, i]), "final_losses": int(L_[s, i]), "final_ties": int(T_[s, i]),
                 "seed": int(rank[s, i]) + 1, "points_for": round(float(PF_[s, i]), 1)}
-        weeks = ([(current_mp, cur_week_scores)] if cur_week_scores is not None else []) + \
-                [(mp, scores[:, :, j]) for j, mp in enumerate(future_mps)]
+        weeks = weeks_for_runs
         for mp, sc in weeks:
             for r in reg[reg["matchup_period"] == mp].itertuples():
                 if t not in (r.home_id, r.away_id) or r.home_id not in tix or r.away_id not in tix:
@@ -342,6 +347,44 @@ def write_title_paths(champ, rng, tids, teams, tix, reg, current_mp, future_mps,
                          "result": "W" if me_s >= op_s else "L"})
     out = pd.DataFrame(rows)
     out.to_csv(os.path.join(BASE, TITLE_PATHS_FILE), index=False)
+
+    # The same seasons in full, for the site: every matchup's scores each week, the final
+    # standings and the whole playoff bracket.
+    runs = {}
+    sims = {t: int(out[out["team_id"] == t]["sim"].iloc[0]) for t in out["team_id"].unique()} if len(out) else {}
+    for t, s in sims.items():
+        wk_out = []
+        for mp, sc in weeks_for_runs:
+            games = []
+            for r in reg[reg["matchup_period"] == mp].itertuples():
+                if r.home_id in tix and r.away_id in tix:
+                    games.append([r.home_id, r.away_id, round(float(sc[s, tix[r.home_id]])),
+                                  round(float(sc[s, tix[r.away_id]]))])
+            wk_out.append({"mp": int(mp), "start": str(mp_days[mp][0]), "end": str(mp_days[mp][-1]),
+                           "current": bool(mp == current_mp), "games": games})
+        stand = sorted(([u, int(W_[s, tix[u]]), int(L_[s, tix[u]]), int(T_[s, tix[u]]),
+                         round(float(PF_[s, tix[u]])), int(rank[s, tix[u]]) + 1] for u in tids), key=lambda x: x[5])
+        po = []
+        for rnd in range(n_rounds):
+            games = []
+            mps = None
+            for rr, mps_, a, b, sa, sb in round_log:
+                if rr != rnd:
+                    continue
+                mps = mps_
+                ai, bi = int(a[s]), int(b[s])
+                if ai < 0 and bi < 0:
+                    continue
+                games.append([tids[ai] if ai >= 0 else None, tids[bi] if bi >= 0 else None,
+                              round(float(sa[s])) if ai >= 0 and bi >= 0 else None,
+                              round(float(sb[s])) if ai >= 0 and bi >= 0 else None])
+            if mps:
+                po.append({"round": rounds_left.get(rnd, f"Round {rnd + 1}"), "mp": int(mps[0]),
+                           "start": str(mp_days[mps[0]][0]), "end": str(mp_days[mps[-1]][-1]), "games": games})
+        runs[t] = {"sim": s, "title_runs": int(np.sum(champ == tix[t])), "weeks": wk_out,
+                   "standings": stand, "playoffs": po}
+    with open(os.path.join(BASE, TITLE_RUNS_FILE), "w", encoding="utf-8") as fh:
+        json.dump({"sims": int(len(champ)), "teams": {t: teams[t] for t in tids}, "runs": runs}, fh)
     print(f"Example title runs saved for {out['team'].nunique() if len(out) else 0} teams ({TITLE_PATHS_FILE}).")
 
 
@@ -388,7 +431,13 @@ def main():
     print(f"League: {T} teams, {R} regular-season matchups, top {P} make the playoffs, "
           f"rounds of {L} matchup period(s), tiebreak {tiebreak}"
           + (f" (ESPN rule {rule})" if rule else " (ESPN gave no rule; using points for)"))
-    if len(divisions - {None}) > 1:
+    div_of = {nid(k): v.get("division_id") for k, v in (settings.get("teams") or {}).items()}
+    use_divs = DIVISION_WINNERS_TOP_SEEDS and len(divisions - {None}) > 1
+    if use_divs:
+        names = {d.get("id"): d.get("name") for d in (settings.get("divisions") or [])}
+        print("Conferences: " + "; ".join(f"{names.get(d, d)}: " + ", ".join(teams[t] for t in tids if div_of.get(t) == d)
+                                         for d in sorted(divisions - {None})) + ". Each conference's best record is a top seed.")
+    elif len(divisions - {None}) > 1:
         print("NOTE: the league has divisions; this forecast seeds by overall record only.")
 
     if current_mp > R:
@@ -549,6 +598,19 @@ def main():
     rank[np.arange(N)[:, None], order] = np.arange(T)[None]   # 0-based finish
     if tiebreak == "h2h":
         print("NOTE: head-to-head tiebreaks are approximated by points for.")
+    # Playoff seeds: conference winners first (ordered by record), then everyone else by record.
+    porder = order
+    if use_divs:
+        div_ix = np.array([div_of.get(t) for t in tids], dtype=object)
+        leader = np.zeros((N, T), bool)
+        for d in divisions - {None}:
+            cols = np.flatnonzero(div_ix == d)
+            if len(cols):
+                best = cols[np.argmax(key[:, cols], axis=1)]
+                leader[np.arange(N), best] = True
+        porder = np.argsort(-(key + leader * 1e15), axis=1)
+    prank = np.empty_like(porder)
+    prank[np.arange(N)[:, None], porder] = np.arange(T)[None]   # 0-based playoff seed
 
     # ---- playoffs ------------------------------------------------------------------------
     B = 1 << n_rounds
@@ -556,7 +618,7 @@ def main():
     bracket = np.full((N, B), -1)
     for sidx, seed in enumerate(slots):
         if seed <= P:
-            bracket[:, sidx] = order[:, seed - 1]
+            bracket[:, sidx] = porder[:, seed - 1]
     byes = B - P
     alive = bracket.copy()
     finalists = None
@@ -578,14 +640,15 @@ def main():
     champ = alive[:, 0]
     try:
         write_title_paths(champ, rng, tids, teams, tix, reg, current_mp, future_mps, mp_days,
-                          cur_week_scores, scores, W_, L_, T_, PF_, rank, round_log, n_rounds, wins, losses, ties)
+                          cur_week_scores, scores, W_, L_, T_, PF_, prank, round_log, n_rounds, wins, losses, ties)
     except Exception as exc:          # an extra, never worth failing the forecast for
         print("WARNING: could not save example title runs:", exc)
 
     rows = []
     for t in tids:
         i = tix[t]
-        seeds = rank[:, i] + 1
+        seeds = prank[:, i] + 1          # playoff seed
+        finish = rank[:, i] + 1          # overall standings
         rows.append({
             "fantasy_team_id": t, "fantasy_team": teams[t],
             "wins": int(wins[i]), "losses": int(losses[i]), "ties": int(ties[i]), "points_for": round(float(pf[i]), 1),
@@ -597,9 +660,9 @@ def main():
             "bye_prob": float(np.mean(seeds <= byes)) if byes else None,
             "final_prob": float(np.mean((finalists == i).any(axis=1))) if finalists is not None else float(np.mean(champ == i)),
             "title_prob": float(np.mean(champ == i)),
-            "first_place_prob": float(np.mean(seeds == 1)),
-            "last_place_prob": float(np.mean(seeds == T)),
-            "mean_finish": round(float(seeds.mean()), 2),
+            "first_place_prob": float(np.mean(finish == 1)),
+            "last_place_prob": float(np.mean(finish == T)),
+            "mean_finish": round(float(finish.mean()), 2),
             **{f"seed_{k}": float(np.mean(seeds == k)) for k in range(1, T + 1)},
             "future_mean_per_week": round(float(mean_tw[i, :len(future_mps)].mean()), 1) if future_mps else None,
         })
@@ -611,6 +674,7 @@ def main():
         "teams": T, "regular_season_weeks": R, "current_matchup_period": current_mp,
         "weeks_left_after_this": len(future_mps), "playoff_teams": P, "byes": byes,
         "playoff_round_length": L, "tiebreak": tiebreak, "espn_seeding_rule": rule or None,
+        "conference_byes": bool(use_divs),
         "anchor": anchor, "anchor_this_run": anchor_now, "week_cv": week_cv, "season_spread": season_spread,
         "healthy_play_rate": HEALTHY_PLAY_RATE,
         "regular_season_end": str(mp_days[R][-1]) if R in mp_days else None,

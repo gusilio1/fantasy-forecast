@@ -601,7 +601,30 @@ def season_payload(managers: dict) -> dict:
             "mp": int(r["matchup_period"]), "start": _str(r["start"]), "end": _str(r["end"]),
             "opp": _str(r["opponent"]), "mean": _num(r["mean"], 0), "oppMean": _num(r["opponent_mean"], 0),
             "win": _num(r["win_prob"], 4)})
-    return {"meta": meta, "teams": teams, "weeks": weeks}
+    return {"meta": meta, "teams": teams, "weeks": weeks, "titleRuns": title_runs_payload(teams)}
+
+
+def title_runs_payload(teams_rows: list) -> dict:
+    """One randomly chosen title-winning season per team (season_forecast.py), every matchup."""
+    try:
+        with open(os.path.join(BASE, "season_title_runs.json"), encoding="utf-8") as fh:
+            tr = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    names = {k: _str(v) for k, v in (tr.get("teams") or {}).items()}
+    short = {}
+    for k in names:
+        try:
+            short[k] = TEAM_HISTORY_IDS.get(int(float(k)), names[k])
+        except (TypeError, ValueError):
+            short[k] = names[k]
+    title = {t["name"]: t["title"] or 0 for t in teams_rows}
+    runs = {}
+    for k, r in (tr.get("runs") or {}).items():
+        runs[k] = {"titles": r.get("title_runs"), "weeks": r.get("weeks") or [],
+                   "standings": r.get("standings") or [], "playoffs": r.get("playoffs") or []}
+    order = sorted(runs, key=lambda k: -title.get(names.get(k, ""), 0))
+    return {"sims": tr.get("sims"), "names": names, "short": short, "order": order, "runs": runs}
 
 
 def check_payload() -> dict:
@@ -1245,6 +1268,20 @@ th.sort[aria-sort="ascending"]::after{content:" ↑"}
 .key{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:.84rem;margin:10px 0 0}
 .good{color:var(--good)} .bad{color:var(--bad)}
 .subhead{margin-top:28px}
+.trsum{margin:6px 0 12px}
+.trh{margin:22px 0 8px;font-size:1rem}
+.trweeks{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+.trwk{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.trwk h3{margin:0 0 6px;font-size:.92rem;display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.trwk h3 span{color:var(--muted);font-weight:500;font-size:.78rem}
+.trg{display:grid;grid-template-columns:minmax(0,1fr) auto auto minmax(0,1fr);gap:4px 10px;padding:4px 6px;border-radius:6px;font-size:.88rem;color:var(--muted)}
+.trg span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trg .r{text-align:right}
+.trg b{font-weight:500;font-variant-numeric:tabular-nums}
+.trg .w{color:var(--ink);font-weight:700}
+.trg.me{background:var(--a-soft)}
+.trg.bye{grid-template-columns:1fr auto} .trg em{font-style:normal;color:var(--muted)}
+tr.cutline td{border-bottom:2px solid var(--muted)}
 
 /* History */
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
@@ -1798,7 +1835,7 @@ function renderSeason(){
   const rec = t => `${t.w}-${t.l}${t.t ? '-' + t.t : ''}`;
   const prec = t => `${fmt(t.pw,1)}-${fmt(t.pl,1)}${t.pt >= .05 ? '-' + fmt(t.pt,1) : ''}`;
   let html = `<h2>Season forecast</h2>
-    <p class="lede">The rest of the regular season played out ${fmt(M.sims)} times: this week from the full simulation, then ${M.weeks_left_after_this} more week${M.weeks_left_after_this === 1 ? '' : 's'} from a simpler weekly model. The top ${P} make the playoffs${byes ? `, and the top ${byes} get a first-round bye` : ''}. Ties in the standings go to ${tb}.</p>
+    <p class="lede">The rest of the regular season played out ${fmt(M.sims)} times: this week from the full simulation, then ${M.weeks_left_after_this} more week${M.weeks_left_after_this === 1 ? '' : 's'} from a simpler weekly model. The top ${P} make the playoffs${byes ? (M.conference_byes ? `, and each conference's best record gets a first-round bye` : `, and the top ${byes} get a first-round bye`) : ''}. Ties in the standings go to ${tb}.</p>
     <div class="tablewrap"><table class="num tight"><thead><tr><th scope="col" class="rank opt">#</th><th scope="col" class="l">Team</th>
       <th scope="col" class="opt">Record</th><th scope="col" class="opt">Projected</th><th scope="col">Playoffs</th>${byes ? '<th scope="col" class="opt">Bye</th>' : ''}
       <th scope="col" class="opt">Final</th><th scope="col">Title</th><th scope="col">Cage chance</th><th scope="col" class="opt">Avg finish</th>
@@ -1825,7 +1862,59 @@ function renderSeason(){
     }</tbody></table></div>
     <p class="note">Future weeks use current rosters, each player's projected score, the NBA schedule (games per week matter) and ESPN's injury return dates. They're less certain the further out they are, since rosters and form change.</p>`
     : `<p class="empty">No future regular-season weeks.</p>`;
+  html += renderTitleRun(S);
   return html;
+}
+
+// One simulated season in which the chosen team wins the title: every matchup, the final
+// standings and the bracket.
+let titleRunTeam = null;
+function renderTitleRun(S){
+  const TR = S.titleRuns || {}, order = TR.order || [];
+  if (!order.length) return '';
+  const nm = k => (TR.short || {})[k] || (TR.names || {})[k] || k;
+  const full = k => (TR.names || {})[k] || k;
+  const mineId = order.find(k => full(k) === mine);
+  if (!titleRunTeam || !TR.runs[titleRunTeam]) titleRunTeam = mineId || order[0];
+  const R = TR.runs[titleRunTeam], me = titleRunTeam;
+  const T = Object.fromEntries((S.teams || []).map(t => [t.name, t]));
+  const stand = R.standings || [], seedOf = Object.fromEntries(stand.map(x => [x[0], x[5]]));
+  const P = (S.meta || {}).playoff_teams || 6;
+  const meRow = stand.find(x => x[0] === me) || [];
+  const game = (a, b, sa, sb) => {
+    const aw = sa > sb, bw = sb > sa, hl = a === me || b === me;
+    return `<div class="trg${hl ? ' me' : ''}"><span class="${aw ? 'w' : ''}">${esc(nm(a))}</span><b class="${aw ? 'w' : ''}">${fmt(sa)}</b>
+      <b class="${bw ? 'w' : ''}">${fmt(sb)}</b><span class="r ${bw ? 'w' : ''}">${esc(nm(b))}</span></div>`;
+  };
+  const range = (a, b) => `${esc(dateLabel(a))} to ${esc(dateLabel(b))}`;
+  let h = `<h2 class="subhead">How each team could win it</h2>
+    <p class="lede">One season picked at random from the ${fmt(TR.sims)} simulated seasons in which this team wins the title: every matchup's score in every remaining week, where everyone finishes, and the playoffs. It's one possible path, not a prediction.</p>
+    <div class="controls"><label class="sr-only" for="tr-team">Team</label><select id="tr-team">${order.map(k =>
+      `<option value="${esc(k)}"${k === me ? ' selected' : ''}>${esc(nm(k))} · ${esc(full(k))} (${pct((T[full(k)] || {}).title)} title chance)</option>`).join('')}</select></div>
+    <p class="trsum"><b>${esc(nm(me))}</b> wins the title in ${fmt(R.titles)} of ${fmt(TR.sims)} seasons. In this one: ${meRow[1]}-${meRow[2]}${meRow[3] ? '-' + meRow[3] : ''}, seed ${meRow[5]}.</p>
+    <div class="trweeks">${(R.weeks || []).map(w => `<div class="trwk"><h3>Week ${w.mp}${w.current ? ' (this week)' : ''}<span>${range(w.start, w.end)}</span></h3>${
+        w.games.map(g => game(g[0], g[1], g[2], g[3])).join('')}</div>`).join('')}</div>
+    <h3 class="trh">Final standings in this season</h3>
+    <div class="tablewrap"><table class="num tight"><thead><tr><th scope="col" class="rank">Seed</th><th scope="col" class="l">Team</th>
+      <th scope="col">Record</th><th scope="col" class="opt">Points for</th></tr></thead><tbody>${stand.map(x =>
+      `<tr class="${x[0] === me ? 'mine' : ''}${x[5] === P ? ' cutline' : ''}"><td class="rank">${x[5]}</td><td class="l">${esc(nm(x[0]))}<span class="sub">${esc(full(x[0]))}</span></td>
+        <td>${x[1]}-${x[2]}${x[3] ? '-' + x[3] : ''}</td><td class="opt">${fmt(x[4])}</td></tr>`).join('')}</tbody></table></div>
+    <h3 class="trh">Playoffs</h3>
+    <div class="trweeks">${(R.playoffs || []).map(p => `<div class="trwk"><h3>${esc(p.round)} · week ${p.mp}<span>${range(p.start, p.end)}</span></h3>${
+        p.games.map(g => g[1] === null || g[0] === null
+          ? `<div class="trg bye${(g[0] || g[1]) === me ? ' me' : ''}"><span>${esc(nm(g[0] || g[1]))} (${seedOf[g[0] || g[1]]})</span><em>bye</em></div>`
+          : game(g[0], g[1], g[2], g[3]).replace(`>${esc(nm(g[0]))}<`, `>${esc(nm(g[0]))} (${seedOf[g[0]]})<`).replace(`>${esc(nm(g[1]))}<`, `>${esc(nm(g[1]))} (${seedOf[g[1]]})<`)).join('')}</div>`).join('')}</div>
+    <p class="note">Bold scores won. Seeds in brackets.${(S.meta || {}).conference_byes ? " Seeds 1 and 2 (the byes) go to each conference's best record, so a team can be seeded above a better record." : ''} Scores are whole fantasy points from the season simulation, so this week includes the points already scored.</p>`;
+  return h;
+}
+function bindSeason(){
+  const el = document.getElementById('tr-team');
+  if (el) el.addEventListener('change', e => {
+    titleRunTeam = e.target.value;
+    const panel = document.getElementById('panel-season'), y = window.scrollY;
+    panel.innerHTML = renderSeason(); bindSeason();
+    const t = document.getElementById('tr-team'); if (t) { t.focus(); window.scrollTo(0, y); }
+  });
 }
 
 /* ---------- History ---------- */
@@ -2162,6 +2251,7 @@ function renderAll(){
   bindStats();
   bindHistory();
   bindLuck();
+  bindSeason();
   bindDaily();
   bindMatchupView();
   document.querySelectorAll('#panel-matchups [data-dmatch]').forEach(b => b.addEventListener('click', () => {
