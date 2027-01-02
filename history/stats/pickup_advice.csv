@@ -1,0 +1,3 @@
+day,fantasy_team_id,fantasy_team,add_player_id,add_player,drop_player_id,drop_player,expected_gain,add_expected_rest_of_week,drop_expected_rest_of_week,drop_projected_fpg,adds_left
+Sat,4,Souv's malakas,2991139,Kris Dunn,3133626,Kenrich Williams,11.66,52.13,40.47,20.37,3
+Sat,6,Scoot N Shoot,4066757,Sam Merrill,4683678,Scoot Henderson,39.02,52.81,13.8,13.8,3

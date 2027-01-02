@@ -1,0 +1,122 @@
+team_id,team,sim,title_runs,final_wins,final_losses,final_ties,seed,points_for,stage,matchup_period,dates,opponent,score,opponent_score,result,opponent_seed
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Regular season,11,2026-12-28 to 2027-01-10,Pope Perkins,964,1539.0,L,
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Regular season,12,2027-01-11 to 2027-01-17,PBNOJ,1711,1514.0,W,
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Regular season,13,2027-01-18 to 2027-01-24,EDGING YOUNG ANTS,1310,1420.0,L,
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Regular season,14,2027-01-25 to 2027-01-31,spida man,1753,1094.0,W,
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Regular season,15,2027-02-01 to 2027-02-07,Flagg favorites,1720,1485.0,W,
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Regular season,16,2027-02-08 to 2027-02-14,trembanyama ,1592,1505.0,W,
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Regular season,17,2027-02-15 to 2027-02-21,Da Champ,776,744.0,W,
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Regular season,18,2027-02-22 to 2027-02-28,Shai Hulud,832,715.0,W,
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Quarter-final (bye),19,2027-03-01 to 2027-03-07,,1629,,Bye,
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Semi-final,20,2027-03-08 to 2027-03-14,Shai Hulud,1392,1202.0,W,3.0
+1,Gustavo Giants ,9140,247,10,8,0,2,20617.4,Final,21,2027-03-15 to 2027-03-21,Da Champ,1698,1534.0,W,1.0
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Regular season,11,2026-12-28 to 2027-01-10,Da Champ,701,1337.0,L,
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Regular season,12,2027-01-11 to 2027-01-17,Gustavo Giants ,1272,1430.0,L,
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Regular season,13,2027-01-18 to 2027-01-24,Flagg favorites,1518,1443.0,W,
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Regular season,14,2027-01-25 to 2027-01-31,EDGING YOUNG ANTS,1441,1361.0,W,
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Regular season,15,2027-02-01 to 2027-02-07,trembanyama ,1270,1371.0,L,
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Regular season,16,2027-02-08 to 2027-02-14,spida man,1641,1500.0,W,
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Regular season,17,2027-02-15 to 2027-02-21,Shai Hulud,705,926.0,L,
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Regular season,18,2027-02-22 to 2027-02-28,Scoot N Shoot,856,754.0,W,
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Quarter-final,19,2027-03-01 to 2027-03-07,Pope Perkins,1463,1161.0,W,4.0
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Semi-final,20,2027-03-08 to 2027-03-14,Da Champ,1671,1580.0,W,1.0
+11,PBNOJ,8994,848,9,9,0,5,19412.0,Final,21,2027-03-15 to 2027-03-21,Shai Hulud,1631,1443.0,W,3.0
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Regular season,11,2026-12-28 to 2027-01-10,Scoot N Shoot,1090,1018.0,W,
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Regular season,12,2027-01-11 to 2027-01-17,EDGING YOUNG ANTS,1370,1268.0,W,
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Regular season,13,2027-01-18 to 2027-01-24,spida man,1524,1313.0,W,
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Regular season,14,2027-01-25 to 2027-01-31,Flagg favorites,1572,1514.0,W,
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Regular season,15,2027-02-01 to 2027-02-07,PBNOJ,1822,1315.0,W,
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Regular season,16,2027-02-08 to 2027-02-14,Gustavo Giants ,1265,1610.0,L,
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Regular season,17,2027-02-15 to 2027-02-21,The Big KAT-astrophy,794,609.0,W,
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Regular season,18,2027-02-22 to 2027-02-28,Souv's malakas,855,759.0,W,
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Quarter-final,19,2027-03-01 to 2027-03-07,Da Champ,1364,1207.0,W,3.0
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Semi-final,20,2027-03-08 to 2027-03-14,Flagg favorites,1545,1423.0,W,2.0
+12,trembanyama ,1345,4,8,10,0,6,20702.0,Final,21,2027-03-15 to 2027-03-21,spida man,1624,1553.0,W,4.0
+13,spida man,2992,486,9,9,0,2,21659.0,Regular season,11,2026-12-28 to 2027-01-10,Shai Hulud,1371,1431.0,L,
+13,spida man,2992,486,9,9,0,2,21659.0,Regular season,12,2027-01-11 to 2027-01-17,Flagg favorites,1446,1141.0,W,
+13,spida man,2992,486,9,9,0,2,21659.0,Regular season,13,2027-01-18 to 2027-01-24,trembanyama ,1192,1266.0,L,
+13,spida man,2992,486,9,9,0,2,21659.0,Regular season,14,2027-01-25 to 2027-01-31,Gustavo Giants ,1552,1697.0,L,
+13,spida man,2992,486,9,9,0,2,21659.0,Regular season,15,2027-02-01 to 2027-02-07,EDGING YOUNG ANTS,1466,1476.0,L,
+13,spida man,2992,486,9,9,0,2,21659.0,Regular season,16,2027-02-08 to 2027-02-14,PBNOJ,1816,1662.0,W,
+13,spida man,2992,486,9,9,0,2,21659.0,Regular season,17,2027-02-15 to 2027-02-21,Scoot N Shoot,867,1128.0,L,
+13,spida man,2992,486,9,9,0,2,21659.0,Regular season,18,2027-02-22 to 2027-02-28,The Big KAT-astrophy,934,932.0,W,
+13,spida man,2992,486,9,9,0,2,21659.0,Quarter-final (bye),19,2027-03-01 to 2027-03-07,,1641,,Bye,
+13,spida man,2992,486,9,9,0,2,21659.0,Semi-final,20,2027-03-08 to 2027-03-14,Pope Perkins,1445,1390.0,W,3.0
+13,spida man,2992,486,9,9,0,2,21659.0,Final,21,2027-03-15 to 2027-03-21,Da Champ,1483,1464.0,W,1.0
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Regular season,11,2026-12-28 to 2027-01-10,Souv's malakas,1217,1266.0,L,
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Regular season,12,2027-01-11 to 2027-01-17,spida man,1216,1589.0,L,
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Regular season,13,2027-01-18 to 2027-01-24,PBNOJ,1184,1565.0,L,
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Regular season,14,2027-01-25 to 2027-01-31,trembanyama ,1705,1496.0,W,
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Regular season,15,2027-02-01 to 2027-02-07,Gustavo Giants ,1452,1411.0,W,
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Regular season,16,2027-02-08 to 2027-02-14,EDGING YOUNG ANTS,1500,1457.0,W,
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Regular season,17,2027-02-15 to 2027-02-21,Pope Perkins,736,886.0,L,
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Regular season,18,2027-02-22 to 2027-02-28,Da Champ,814,1014.0,L,
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Quarter-final (bye),19,2027-03-01 to 2027-03-07,,1195,,Bye,
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Semi-final,20,2027-03-08 to 2027-03-14,PBNOJ,1522,1391.0,W,6.0
+14,Flagg favorites,4373,1837,11,7,0,2,21861.1,Final,21,2027-03-15 to 2027-03-21,Pope Perkins,1593,1218.0,W,4.0
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Regular season,11,2026-12-28 to 2027-01-10,Flagg favorites,1240,1037.0,W,
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Regular season,12,2027-01-11 to 2027-01-17,The Big KAT-astrophy,1620,1151.0,W,
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Regular season,13,2027-01-18 to 2027-01-24,Da Champ,1593,1540.0,W,
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Regular season,14,2027-01-25 to 2027-01-31,Shai Hulud,1632,1377.0,W,
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Regular season,15,2027-02-01 to 2027-02-07,Scoot N Shoot,1529,1571.0,L,
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Regular season,16,2027-02-08 to 2027-02-14,Pope Perkins,1597,1231.0,W,
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Regular season,17,2027-02-15 to 2027-02-21,EDGING YOUNG ANTS,780,755.0,W,
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Regular season,18,2027-02-22 to 2027-02-28,trembanyama ,1060,706.0,W,
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Quarter-final,19,2027-03-01 to 2027-03-07,Shai Hulud,1470,1219.0,W,3.0
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Semi-final,20,2027-03-08 to 2027-03-14,Flagg favorites,1670,1276.0,W,2.0
+4,Souv's malakas,4504,2,8,10,0,6,20854.4,Final,21,2027-03-15 to 2027-03-21,spida man,1554,1209.0,W,5.0
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Regular season,11,2026-12-28 to 2027-01-10,The Big KAT-astrophy,1151,1062.0,W,
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Regular season,12,2027-01-11 to 2027-01-17,trembanyama ,1268,1061.0,W,
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Regular season,13,2027-01-18 to 2027-01-24,Gustavo Giants ,1907,1228.0,W,
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Regular season,14,2027-01-25 to 2027-01-31,PBNOJ,1659,1540.0,W,
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Regular season,15,2027-02-01 to 2027-02-07,spida man,1346,1293.0,W,
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Regular season,16,2027-02-08 to 2027-02-14,Flagg favorites,1211,1314.0,L,
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Regular season,17,2027-02-15 to 2027-02-21,Souv's malakas,723,860.0,L,
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Regular season,18,2027-02-22 to 2027-02-28,Pope Perkins,704,947.0,L,
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Quarter-final,19,2027-03-01 to 2027-03-07,Shai Hulud,1413,1328.0,W,4.0
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Semi-final,20,2027-03-08 to 2027-03-14,Da Champ,1691,1608.0,W,1.0
+5,EDGING YOUNG ANTS,8695,113,9,9,0,5,20481.6,Final,21,2027-03-15 to 2027-03-21,Flagg favorites,1302,1113.0,W,2.0
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Regular season,11,2026-12-28 to 2027-01-10,trembanyama ,1086,991.0,W,
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Regular season,12,2027-01-11 to 2027-01-17,Pope Perkins,1438,1349.0,W,
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Regular season,13,2027-01-18 to 2027-01-24,The Big KAT-astrophy,1558,1341.0,W,
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Regular season,14,2027-01-25 to 2027-01-31,Da Champ,1294,1583.0,L,
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Regular season,15,2027-02-01 to 2027-02-07,Souv's malakas,1391,1399.0,L,
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Regular season,16,2027-02-08 to 2027-02-14,Shai Hulud,1493,1835.0,L,
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Regular season,17,2027-02-15 to 2027-02-21,spida man,873,719.0,W,
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Regular season,18,2027-02-22 to 2027-02-28,PBNOJ,811,887.0,L,
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Quarter-final,19,2027-03-01 to 2027-03-07,Da Champ,1255,1188.0,W,3.0
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Semi-final,20,2027-03-08 to 2027-03-14,Gustavo Giants ,1403,1223.0,W,2.0
+6,Scoot N Shoot,1520,233,8,10,0,6,21087.1,Final,21,2027-03-15 to 2027-03-21,Flagg favorites,1359,1166.0,W,5.0
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Regular season,11,2026-12-28 to 2027-01-10,spida man,1579,1483.0,W,
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Regular season,12,2027-01-11 to 2027-01-17,Da Champ,1479,1419.0,W,
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Regular season,13,2027-01-18 to 2027-01-24,Pope Perkins,1548,1495.0,W,
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Regular season,14,2027-01-25 to 2027-01-31,Souv's malakas,1422,1279.0,W,
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Regular season,15,2027-02-01 to 2027-02-07,The Big KAT-astrophy,1412,1278.0,W,
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Regular season,16,2027-02-08 to 2027-02-14,Scoot N Shoot,1442,1299.0,W,
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Regular season,17,2027-02-15 to 2027-02-21,PBNOJ,759,890.0,L,
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Regular season,18,2027-02-22 to 2027-02-28,Gustavo Giants ,871,731.0,W,
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Quarter-final (bye),19,2027-03-01 to 2027-03-07,,1393,,Bye,
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Semi-final,20,2027-03-08 to 2027-03-14,PBNOJ,1488,1367.0,W,5.0
+7,Shai Hulud,6376,1709,15,3,0,1,22935.9,Final,21,2027-03-15 to 2027-03-21,spida man,1791,1223.0,W,6.0
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Regular season,11,2026-12-28 to 2027-01-10,PBNOJ,1239,834.0,W,
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Regular season,12,2027-01-11 to 2027-01-17,Shai Hulud,1478,1445.0,W,
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Regular season,13,2027-01-18 to 2027-01-24,Souv's malakas,1246,1069.0,W,
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Regular season,14,2027-01-25 to 2027-01-31,Scoot N Shoot,1422,1376.0,W,
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Regular season,15,2027-02-01 to 2027-02-07,Pope Perkins,1554,1557.0,L,
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Regular season,16,2027-02-08 to 2027-02-14,The Big KAT-astrophy,1488,1281.0,W,
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Regular season,17,2027-02-15 to 2027-02-21,Gustavo Giants ,801,807.0,L,
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Regular season,18,2027-02-22 to 2027-02-28,Flagg favorites,940,817.0,W,
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Quarter-final (bye),19,2027-03-01 to 2027-03-07,,1357,,Bye,
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Semi-final,20,2027-03-08 to 2027-03-14,spida man,1927,1147.0,W,4.0
+8,Da Champ,1852,3541,15,3,0,1,22867.9,Final,21,2027-03-15 to 2027-03-21,Pope Perkins,1845,1092.0,W,3.0
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Regular season,11,2026-12-28 to 2027-01-10,Gustavo Giants ,1359,1046.0,W,
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Regular season,12,2027-01-11 to 2027-01-17,Scoot N Shoot,1181,1367.0,L,
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Regular season,13,2027-01-18 to 2027-01-24,Shai Hulud,1529,1249.0,W,
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Regular season,14,2027-01-25 to 2027-01-31,The Big KAT-astrophy,1588,1172.0,W,
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Regular season,15,2027-02-01 to 2027-02-07,Da Champ,1872,1376.0,W,
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Regular season,16,2027-02-08 to 2027-02-14,Souv's malakas,1529,1402.0,W,
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Regular season,17,2027-02-15 to 2027-02-21,Flagg favorites,910,768.0,W,
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Regular season,18,2027-02-22 to 2027-02-28,EDGING YOUNG ANTS,1053,990.0,W,
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Quarter-final,19,2027-03-01 to 2027-03-07,spida man,1191,1185.0,W,6.0
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Semi-final,20,2027-03-08 to 2027-03-14,Flagg favorites,1516,1450.0,W,2.0
+9,Pope Perkins,8233,980,14,4,0,3,23740.6,Final,21,2027-03-15 to 2027-03-21,PBNOJ,1577,1525.0,W,5.0
